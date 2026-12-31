@@ -87,6 +87,19 @@ versionCode to 1003. Installation over V4.1 is intended using the same signing
 certificate and package, without clearing Termux data. Device verification is
 still required.
 
+## V4.3 device feedback update
+
+The V4.2 phone recording confirmed the control screen opens but its inherited
+text color is unreadable against the black background. V4.3 uses explicit
+high-contrast colors, including disabled buttons, and disables Android forced
+dark conversion on this screen. It keeps the MCP button, same package and
+signing identity, and increments Android versionCode to 1004. Startup messages
+distinguish dependency setup, adapter extraction, Python launch, tunnel startup,
+public verification and unexpected process exits. Status messages use fixed
+stages and numeric exit codes, not raw package, tunnel or OAuth logs.
+No authentication or tool permissions are changed. The real device connection
+remains to be qualified.
+
 ## Phone qualification (after a real signed APK is available)
 
 1. Verify APK manifest/package, signature, ABI and build provenance. Retain

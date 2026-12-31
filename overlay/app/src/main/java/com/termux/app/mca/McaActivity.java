@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.os.*;
 import android.view.Window;
 import android.view.WindowManager;
@@ -11,6 +12,8 @@ import android.widget.*;
 import org.json.JSONObject;
 
 public final class McaActivity extends Activity {
+    private static final int BACKGROUND=0xff121820, TEXT=0xffeef2f7, MUTED=0xffaab9cc;
+    private static final int[][] BUTTON_STATES={{android.R.attr.state_enabled},{}};
     private final Handler handler=new Handler(Looper.getMainLooper());
     private LinearLayout body;
     private TextView summary,details;
@@ -20,11 +23,14 @@ public final class McaActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         // This screen contains no credentials, so Android screenshots are allowed.
-        ScrollView scroll=new ScrollView(this);
-        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        if(Build.VERSION.SDK_INT>=29)getWindow().getDecorView().setForceDarkAllowed(false);
+        getWindow().setStatusBarColor(BACKGROUND);getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BACKGROUND);
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
-        add("Termux MCP",24);
+        add("Termux MCP · V4.3",24);
         summary=add("Stopped",18);
         setup=button("Install / update required packages",()->new AlertDialog.Builder(this)
             .setTitle("Install Termux packages?")
@@ -47,8 +53,8 @@ public final class McaActivity extends Activity {
         button("Return to terminal",()->finish());
         render();
     }
-    private TextView add(String text,int sp){TextView t=new TextView(this);t.setText(text);t.setTextSize(sp);t.setPadding(0,10,0,10);body.addView(t);return t;}
-    private Button button(String text,Runnable task){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->task.run());body.addView(b);return b;}
+    private TextView add(String text,int sp){TextView t=new TextView(this);t.setText(text);t.setTextSize(sp);t.setTextColor(TEXT);t.setPadding(0,10,0,10);body.addView(t);return t;}
+    private Button button(String text,Runnable task){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextColor(new ColorStateList(BUTTON_STATES,new int[]{0xffeff7ff,MUTED}));b.setBackgroundTintList(new ColorStateList(BUTTON_STATES,new int[]{0xff27506a,0xff24303d}));b.setOnClickListener(v->task.run());body.addView(b);return b;}
     private void send(String action){
         Intent i=new Intent(this,McaService.class).setAction(action);
         if(("start".equals(action)||"setup".equals(action))&&Build.VERSION.SDK_INT>=26)startForegroundService(i);
@@ -67,7 +73,7 @@ public final class McaActivity extends Activity {
         Toast.makeText(this,"Copied private detail",Toast.LENGTH_SHORT).show();
     }
     private void privateRow(LinearLayout layout,String label,String value){
-        TextView t=new TextView(this);t.setText(label+"\n"+(value.isEmpty()?"Used or expired":value));t.setTextSize(15);t.setPadding(0,10,0,4);
+        TextView t=new TextView(this);t.setText(label+"\n"+(value.isEmpty()?"Used or expired":value));t.setTextSize(15);t.setTextColor(0xff111827);t.setPadding(0,10,0,4);
         t.setTextIsSelectable(true);t.setSaveEnabled(false);layout.addView(t);
         Button b=new Button(this);b.setText("Copy "+label);b.setAllCaps(false);b.setEnabled(!value.isEmpty());
         b.setOnClickListener(v->copyPrivate(value));layout.addView(b);
@@ -78,14 +84,14 @@ public final class McaActivity extends Activity {
             if(!"ready".equals(data.optString("status")))return;
             if(credentialDialog!=null)credentialDialog.dismiss();
             ScrollView scroll=new ScrollView(this);
-            LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setBackgroundColor(0xfffafafa);
             int pad=(int)(16*getResources().getDisplayMetrics().density);content.setPadding(pad,0,pad,pad);
             scroll.addView(content);
             privateRow(content,"MCP URL",data.optString("mcp_url"));
             privateRow(content,"OAuth client ID",data.optString("client_id"));
             privateRow(content,"OAuth client secret",data.optString("client_secret"));
             privateRow(content,"Pairing code",data.optString("pairing_code"));
-            AlertDialog d=new AlertDialog.Builder(this).setTitle("Private connection details")
+            AlertDialog d=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert).setTitle("Private connection details")
                 .setView(scroll).setPositiveButton("Close",null).create();
             Window w=d.getWindow();
             if(w==null)return;
@@ -102,6 +108,7 @@ public final class McaActivity extends Activity {
             String s=data.optString("status","stopped");
             boolean ready="ready".equals(s);
             boolean active=ready||"connecting".equals(s)||"starting".equals(s)||"installing".equals(s);
+            summary.setTextColor(ready?0xff6ee7b7:active?0xfffcd34d:("stopped".equals(s)||"closed".equals(s))?TEXT:0xfffda4af);
             summary.setText((ready?"Public HTTPS verified · "+data.optInt("tools")+" tools":s.replace('_',' '))+"\n"+data.optString("message","")+(ready?"\nAuthenticated initialization: "+data.optInt("mcp_initialize_count")+" · discovery: "+data.optInt("mcp_tools_list_count")+" · safe tool calls: "+data.optInt("mcp_safe_probe_count"):""));
             if(ready){
                 details.setText((data.optBoolean("armed")?"Armed · "+data.optInt("seconds_remaining")+" seconds remaining":"Disarmed")

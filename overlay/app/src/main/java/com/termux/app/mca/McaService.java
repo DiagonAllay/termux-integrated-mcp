@@ -95,30 +95,40 @@ public final class McaService extends Service {
             if(!tmp.renameTo(dest)){tmp.delete();throw new IOException("Asset replacement failed");}
         }
     }
-    private boolean setup(String... args)throws Exception {
-        if(stopping)return false;
+    private int setup(String... args)throws Exception {
+        if(stopping)return -1;
         child=command(args).start();
         child.getOutputStream().close();
         // Never publish raw package-manager output or credentials.
         try(InputStream in=child.getInputStream()){byte[] b=new byte[4096];while(in.read(b)!=-1){}}
-        return child.waitFor()==0&&!stopping;
+        return child.waitFor();
     }
     private void work(boolean install) {
+        String stage="checking installed Termux files";
         try {
             if(!home.isDirectory()||!new File(prefix,"bin/apt-get").isFile()){
                 publish("not_ready","Open a normal Termux terminal first and finish its bootstrap installation.");return;
             }
             if(install) {
                 String apt=new File(prefix,"bin/apt-get").getPath();
-                if(!setup(apt,"update")||!setup(apt,"-y","--no-install-recommends","install","python","cloudflared")) {
-                    publish("setup_failed","Package setup failed. Review the repository in the terminal and retry.");return;
-                }
+                stage="updating package lists";
+                publish("installing","Updating package lists…");
+                int result=setup(apt,"update");
+                if(stopping){publish("stopped","Setup cancelled.");return;}
+                if(result!=0){publish("setup_failed","Package-list update exited "+result+". Run pkg update in the terminal to see the repository error.");return;}
+                stage="installing dependencies";
+                publish("installing","Installing Python and cloudflared…");
+                result=setup(apt,"-y","--no-install-recommends","install","python","cloudflared");
+                if(stopping){publish("stopped","Setup cancelled.");return;}
+                if(result!=0){publish("setup_failed","Dependency installation exited "+result+". Run pkg install python cloudflared in the terminal to see the package error.");return;}
             }
             if(!new File(prefix,"bin/python").isFile()||!new File(prefix,"bin/cloudflared").isFile()){
                 publish("dependency_missing","Tap Install / update required packages first.");return;
             }
-            if(stopping)return;
+            if(stopping){publish("stopped","Startup cancelled.");return;}
+            stage="extracting bundled adapter";publish("starting","Extracting bundled adapter…");
             unpack();
+            stage="launching Python supervisor";publish("starting","Launching Python supervisor…");
             child=command(new File(prefix,"bin/python").getPath(),"-I","-c","import sys; sys.path.insert(0,sys.argv[1]); import auto_remote; raise SystemExit(auto_remote.run())",assetsDir.getPath()).start();
             // Isolated Python mode; import only the fixed, private bundled source directory.
             control=new BufferedWriter(new OutputStreamWriter(child.getOutputStream(),StandardCharsets.UTF_8));
@@ -130,9 +140,16 @@ public final class McaService extends Service {
                     try {JSONObject j=new JSONObject(line);if(j.has("status"))state=j.toString();}catch(Exception ignored){}
                 }
             }
-            child.waitFor();
-            if(!stopping&&"ready".equals(new JSONObject(state).optString("status")))publish("closed","Adapter process exited.");
-        } catch(Exception e) {publish("error","Adapter process could not start. No connection verified.");}
+            int exit=child.waitFor();
+            String last=new JSONObject(state).optString("status");
+            if(stopping){publish("stopped","Stopped and disarmed.");}
+            else if("ready".equals(last)||"connecting".equals(last)||"starting".equals(last)||"installing".equals(last)){
+                publish("error","Supervisor exited "+exit+" during "+last+". No active connection.");
+            }
+        } catch(Exception e) {
+            if(stopping)publish("stopped","Stopped.");
+            else publish("error","Failed while "+stage+" ("+e.getClass().getSimpleName()+"). No connection verified.");
+        }
         finally {
             control=null;child=null;
             new Handler(Looper.getMainLooper()).post(()->{stopForeground(true);stopSelf();});

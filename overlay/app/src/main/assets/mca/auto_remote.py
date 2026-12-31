@@ -73,7 +73,7 @@ def run(public_probe=verify_public):
         emit(status="busy", message="A supervisor is already running.")
         return 1
     proc = remote = None
-    ready = False
+    normal_stop = False
     commands = queue.Queue(32)
     stopping = threading.Event()
     def read_commands():
@@ -87,6 +87,7 @@ def run(public_probe=verify_public):
     signal.signal(signal.SIGTERM, stop_signal)
     signal.signal(signal.SIGINT, stop_signal)
     threading.Thread(target=read_commands,daemon=True).start()
+    stage="checking installed cloudflared"
     try:
         mca.disarm()
         prefix=Path(os.environ["PREFIX"])
@@ -99,10 +100,12 @@ def run(public_probe=verify_public):
             emit(status="dependency_missing",message="Update cloudflared to a supported security release (2026.10.2 or later).")
             return 1
         # Own the origin socket before starting the tunnel. Reject all requests until ready.
+        stage="opening local MCP listener"
         remote=Remote("https://invalid.invalid",REDIRECT)
         remote.active=False
         remote.start(PORT)
-        emit(status="connecting",message="Starting accountless development tunnel.")
+        stage="requesting temporary tunnel"
+        emit(status="connecting",message="Local MCP listener ready. Requesting temporary HTTPS tunnel (up to 90 seconds).")
         proc=subprocess.Popen([str(executable),"tunnel","--url",f"http://127.0.0.1:{PORT}","--no-autoupdate"],
             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
             cwd=str(mca.STATE))
@@ -120,13 +123,17 @@ def run(public_probe=verify_public):
             try: base=urls.get(timeout=.25);break
             except queue.Empty: pass
         if not base:
-            emit(status="stopped" if stopping.is_set() else "tunnel_failed",
-                 message="No tunnel endpoint confirmed.")
+            code=proc.poll()
+            message=("Startup cancelled." if stopping.is_set() else
+                     f"Cloudflared exited {code} before returning an endpoint." if code is not None else
+                     "Timed out after 90 seconds waiting for the temporary tunnel endpoint.")
+            emit(status="stopped" if stopping.is_set() else "tunnel_failed",message=message)
             return 1
         remote.base=base
         remote.resource=base+"/mcp"
         remote.active=True
-        emit(status="connecting",message="Checking public HTTPS and unauthenticated denial.")
+        stage="verifying public HTTPS and authentication"
+        emit(status="connecting",message="Temporary endpoint received. Checking public HTTPS and unauthenticated denial (up to 40 seconds).")
         verified=False
         deadline=time.monotonic()+40
         while not stopping.is_set() and proc.poll() is None and time.monotonic()<deadline:
@@ -135,8 +142,13 @@ def run(public_probe=verify_public):
                 break
             stopping.wait(2)
         if not verified:
-            emit(status="tunnel_failed",message="Public HTTPS/authentication check failed. Closed safely.")
+            code=proc.poll()
+            message=("Startup cancelled." if stopping.is_set() else
+                     f"Cloudflared exited {code} during public verification." if code is not None else
+                     "Public HTTPS/authentication check failed. Closed safely.")
+            emit(status="stopped" if stopping.is_set() else "tunnel_failed",message=message)
             return 1
+        stage="creating local pairing credentials"
         pair=remote.new_pair()
         def status():
             info=remote.details()
@@ -145,7 +157,7 @@ def run(public_probe=verify_public):
                         public_https_verified=True,
                         message="Public HTTPS verified. Pair in ChatGPT and verify authenticated tool use.")
         emit(**status())
-        ready = True
+        stage="serving authenticated MCP"
         while not stopping.is_set() and proc.poll() is None:
             try: cmd=commands.get(timeout=1)
             except queue.Empty:
@@ -157,10 +169,15 @@ def run(public_probe=verify_public):
             elif cmd=="disarm": mca.disarm()
             elif cmd!="status": continue
             emit(**status())
+        code=proc.poll()
+        if not stopping.is_set() and code is not None:
+            emit(status="tunnel_failed",message=f"Cloudflared exited {code}. Connection closed safely.")
+            return 1
+        normal_stop = True
         emit(status="stopped",message="Connection closing.")
         return 0
-    except (OSError,ValueError,KeyError,subprocess.SubprocessError,mca.ToolError):
-        emit(status="error",message="Start failed. No connection confirmed.")
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError,mca.ToolError) as error:
+        emit(status="error",message=f"Failed while {stage} ({type(error).__name__}). No connection confirmed.")
         return 1
     finally:
         if remote: remote.active=False
@@ -168,7 +185,8 @@ def run(public_probe=verify_public):
         if remote: remote.stop()
         end_process(proc)
         os.close(fd)
-        if ready: emit(status="closed",message="Remote session closed; disarmed.")
+        if normal_stop: emit(status="closed",message="Remote session closed; disarmed.")
+
 
 if __name__=="__main__":
     raise SystemExit(run())

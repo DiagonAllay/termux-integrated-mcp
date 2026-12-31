@@ -32,6 +32,27 @@ class TestIntegrated(unittest.TestCase):
         for resource,denied,result in [(base+"/mcp",True,True),("https://wrong.invalid/mcp",True,False),(base+"/mcp",False,False)]:
             with patch("auto_remote.urllib.request.build_opener",return_value=FakeOpener(resource,denied)):
                 self.assertEqual(verify_public(base),result)
+    def test_tunnel_exit_reports_safe_stage_and_exit_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=pathlib.Path(td)
+            prefix=root/"prefix";(prefix/"bin").mkdir(parents=True)
+            executable=prefix/"bin/cloudflared"
+            executable.write_text("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'cloudflared version 2026.12.2'; exit; fi\necho 'PRIVATE_LOG_CONTENT_MUST_NOT_BE_PUBLISHED'\nexit 42\n")
+            executable.chmod(0o700)
+            env=dict(os.environ,PREFIX=str(prefix),MCA_STATE_DIR=str(root/"state"))
+            proc=subprocess.Popen([sys.executable,"-I","-c","import sys; sys.path.insert(0,sys.argv[1]); import auto_remote; raise SystemExit(auto_remote.run())",str(ASSETS)],
+                env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            try:
+                first=json.loads(proc.stdout.readline())
+                last=json.loads(proc.stdout.readline())
+                self.assertEqual(first["status"],"connecting")
+                self.assertEqual(last["status"],"tunnel_failed")
+                self.assertIn("42",last["message"])
+                self.assertNotIn("PRIVATE_LOG_CONTENT",json.dumps(last))
+                self.assertEqual(proc.wait(timeout=10),1)
+            finally:
+                if proc.poll() is None: proc.kill();proc.wait()
+                proc.stdin.close();proc.stdout.close();proc.stderr.close()
     def test_supervisor_ownership_and_mcp(self):
         # Fake the tunnel executable; no network egress and no actual Cloudflare connection.
         with tempfile.TemporaryDirectory() as td:

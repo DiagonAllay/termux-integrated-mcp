@@ -14,8 +14,8 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1003' versionName='0\.118\.3-mca\.4\.2'", badging, re.M):
-        raise ValueError("Expected V4.2 version and incremented update code.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1004' versionName='0\.118\.3-mca\.4\.3'", badging, re.M):
+        raise ValueError("Expected V4.3 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
