@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Inspect APK package identity, Android bridge declarations, ABI and exact bundled sources."""
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+ASSETS = ROOT / "overlay/app/src/main/assets/mca"
+
+def verify(apk, aapt):
+    badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
+    if not re.search(r"^package: name='com\.termux' ", badging, re.M):
+        raise ValueError("Unexpected APK package name.")
+    if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
+        raise ValueError("Expected ARM64-only ABI split.")
+    manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
+    # Inspect attributes of each component, independent of aapt attribute order.
+    blocks = re.split(r"(?m)^\s*E: ", manifest)[1:]
+    for cls, kind in (("McaActivity","activity"),("McaService","service")):
+        candidates = []
+        for block in blocks:
+            if not block.startswith(kind+" "): continue
+            if any(re.search(r'android:name[^\n]*"(?:com\.termux)?\.app\.mca\.'+cls+r'"', line) for line in block.splitlines()):
+                candidates.append(block)
+        if len(candidates) != 1 or not re.search(r"android:exported[^\n]*(?:0x0+|false)(?:\s|$)", candidates[0]):
+            raise ValueError("Missing verified nonexported component: "+cls)
+    with zipfile.ZipFile(apk) as z:
+        names=z.namelist()
+        if len(names)!=len(set(names)): raise ValueError("Duplicate APK entries.")
+        for library in ("libtermux-bootstrap.so","libtermux.so"):
+            name="lib/arm64-v8a/"+library
+            if name not in names: raise ValueError("Native Termux component missing: "+library)
+            with z.open(name) as elf: header=elf.read(64)
+            if len(header)!=64 or header[:6]!=b"\x7fELF\x02\x01" or int.from_bytes(header[18:20],"little")!=183:
+                raise ValueError("Native component is not AArch64 ELF64: "+library)
+        if not any(re.fullmatch(r"classes\d*\.dex",n) for n in names):
+            raise ValueError("No DEX.")
+        for p in sorted(ASSETS.glob("*.py")):
+            item="assets/mca/"+p.name
+            data=z.read(item)
+            if data!=p.read_bytes(): raise ValueError("Bundled source mismatch: "+item)
+            print(f"{item}: {hashlib.sha256(data).hexdigest()}")
+        # Verify CRCs of all entries, not just the bridge.
+        if z.testzip() is not None: raise ValueError("APK archive CRC failure.")
+    print("Verified package, ARM64 native terminal/bootstrap, nonexported bridge and exact Python assets.")
+
+if __name__=="__main__":
+    verify(Path(sys.argv[1]),sys.argv[2])

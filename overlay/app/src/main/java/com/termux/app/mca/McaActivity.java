@@ -1,0 +1,70 @@
+package com.termux.app.mca;
+
+import android.app.*;
+import android.content.Intent;
+import android.os.*;
+import android.view.WindowManager;
+import android.widget.*;
+import org.json.JSONObject;
+
+public final class McaActivity extends Activity {
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private LinearLayout body;
+    private TextView summary,details;
+    private Button arm,disarm,pair,stop,start,setup,refresh;
+    private final Runnable tick=new Runnable(){public void run(){render();handler.postDelayed(this,1500);}};
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        ScrollView scroll=new ScrollView(this);
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        int pad=(int)(20*getResources().getDisplayMetrics().density);
+        body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
+        add("Termux MCP",24);
+        summary=add("Stopped",18);
+        setup=button("Install / update required packages",()->new AlertDialog.Builder(this)
+            .setTitle("Install Termux packages?")
+            .setMessage("Uses the configured Termux package repositories to install Python and cloudflared. After setup, a temporary authenticated HTTPS tunnel will start. No model API key is used.")
+            .setPositiveButton("Install and start",(d,w)->send("setup")).setNegativeButton("Cancel",null).show());
+        start=button("Start remote MCP",()->send("start"));
+        stop=button("Stop & disarm",()->send("stop"));
+        refresh=button("Refresh status",()->send("status"));
+        add("Connection",20);
+        details=add("",15);details.setTextIsSelectable(true);
+        pair=button("Generate new pairing code",()->send("pair"));
+        arm=button("Arm for 5 minutes",()->new AlertDialog.Builder(this)
+            .setTitle("Allow bounded device actions?")
+            .setMessage("Only the paired MCP client can request tools. Arbitrary command requests remain queued for local terminal review.")
+            .setPositiveButton("Arm",(d,w)->send("arm")).setNegativeButton("Cancel",null).show());
+        disarm=button("Disarm",()->send("disarm"));
+        add("First setup: register the HTTPS MCP URL in ChatGPT's supported plugin setup on the web. Use the displayed OAuth client details and pairing code. The development tunnel URL changes when restarted. Keep credentials private; no model API key is needed.",15);
+        add("Local command review (in Termux):\nMCA_STATE_DIR=\"$HOME/.mca-integrated-v4\" python \"$HOME/../mca-integrated-v4/mca_full.py\" pending\n\nTo approve, replace pending with approve REQUEST_ID after inspecting the exact request.",14);
+        button("Return to terminal",()->finish());
+        render();
+    }
+    private TextView add(String text,int sp){TextView t=new TextView(this);t.setText(text);t.setTextSize(sp);t.setPadding(0,10,0,10);body.addView(t);return t;}
+    private Button button(String text,Runnable task){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->task.run());body.addView(b);return b;}
+    private void send(String action){
+        Intent i=new Intent(this,McaService.class).setAction(action);
+        if(("start".equals(action)||"setup".equals(action))&&Build.VERSION.SDK_INT>=26)startForegroundService(i);
+        else startService(i);
+        if("start".equals(action)||"setup".equals(action)){start.setEnabled(false);setup.setEnabled(false);}
+    }
+    private void render(){
+        try {
+            JSONObject data=new JSONObject(McaService.state);
+            String s=data.optString("status","stopped");
+            boolean ready="ready".equals(s);
+            boolean active=ready||"connecting".equals(s)||"starting".equals(s)||"installing".equals(s);
+            summary.setText((ready?"Public HTTPS verified · "+data.optInt("tools")+" tools":s.replace('_',' '))+"\n"+data.optString("message","")+(ready?"\nAuthenticated initialization: "+data.optInt("mcp_initialize_count")+" · discovery: "+data.optInt("mcp_tools_list_count")+" · safe tool calls: "+data.optInt("mcp_safe_probe_count"):""));
+            if(ready){
+                String code=data.optString("pairing_code");
+                details.setText("MCP URL\n"+data.optString("mcp_url")+"\n\nOAuth client ID\n"+data.optString("client_id")+"\n\nOAuth client secret\n"+data.optString("client_secret")+"\n\nLocal pairing code\n"+(code.isEmpty()?"Used or expired":code)+"\n\n"+(data.optBoolean("armed")?"Armed · "+data.optInt("seconds_remaining")+" seconds remaining":"Disarmed"));
+            }else details.setText("No active endpoint.");
+            start.setEnabled(!active);setup.setEnabled(!active);stop.setEnabled(active);
+            arm.setEnabled(ready);disarm.setEnabled(ready);pair.setEnabled(ready);refresh.setEnabled(ready);
+        }catch(Exception ignored){}
+    }
+    @Override protected void onResume(){super.onResume();handler.post(tick);}
+    @Override protected void onPause(){handler.removeCallbacks(tick);super.onPause();}
+}
