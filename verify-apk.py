@@ -14,8 +14,8 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1004' versionName='0\.118\.3-mca\.4\.3'", badging, re.M):
-        raise ValueError("Expected V4.3 version and incremented update code.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1005' versionName='0\.118\.3-mca\.4\.4'", badging, re.M):
+        raise ValueError("Expected V4.4 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
@@ -53,8 +53,11 @@ def verify(apk, aapt):
             with z.open(name) as elf: header=elf.read(64)
             if len(header)!=64 or header[:6]!=b"\x7fELF\x02\x01" or int.from_bytes(header[18:20],"little")!=183:
                 raise ValueError("Native component is not AArch64 ELF64: "+library)
-        if not any(re.fullmatch(r"classes\d*\.dex",n) for n in names):
-            raise ValueError("No DEX.")
+        dex_paths=[n for n in names if re.fullmatch(r"classes\d*\.dex",n)]
+        if not dex_paths: raise ValueError("No DEX.")
+        for marker in ("Termux MCP · V4.4","public_probe.py"):
+            if not any(marker.encode("utf-8") in z.read(n) for n in dex_paths):
+                raise ValueError("Missing compiled integration marker: "+marker)
         for p in sorted(ASSETS.glob("*.py")):
             item="assets/mca/"+p.name
             data=z.read(item)

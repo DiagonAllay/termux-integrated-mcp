@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 import mca_full as mca
 from remote_mcp import Remote
+from public_probe import PublicVerifier, verify_public
 
 PORT = 17882
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -41,28 +42,11 @@ def end_process(proc):
             proc.kill()
             proc.wait(timeout=5)
 
-def verify_public(base):
-    """Verify public HTTPS routing, exact protected resource and denial without a token."""
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self,*args,**kwargs): return None
-    opener=urllib.request.build_opener(NoRedirect())
-    try:
-        req=urllib.request.Request(base+"/.well-known/oauth-protected-resource/mcp",
-                                   headers={"Accept":"application/json"})
-        with opener.open(req,timeout=5) as response:
-            raw=response.read(16385)
-            if response.status!=200 or len(raw)>16384: return False
-            data=json.loads(raw)
-        if data.get("resource")!=base+"/mcp" or data.get("authorization_servers")!=[base]: return False
-        req=urllib.request.Request(base+"/mcp",data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
-                                   headers={"Content-Type":"application/json","Accept":"application/json"},method="POST")
-        try:
-            with opener.open(req,timeout=5): return False
-        except urllib.error.HTTPError as e:
-            with e: return e.code==401 and base+"/.well-known/oauth-protected-resource/mcp" in e.headers.get("WWW-Authenticate","")
-    except (OSError,ValueError,TypeError,AttributeError): return False
-
-def run(public_probe=verify_public):
+def run(public_probe=None):
+    verifier=None
+    if public_probe is None:
+        verifier=PublicVerifier(lambda message:emit(status="connecting",message=message))
+        public_probe=verifier.check
     mca.init()
     # Exclusive process lock. Never alter a different running supervisor's lease.
     fd = os.open(mca.STATE / "supervisor.lock", os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW, 0o600)
@@ -133,19 +117,21 @@ def run(public_probe=verify_public):
         remote.resource=base+"/mcp"
         remote.active=True
         stage="verifying public HTTPS and authentication"
-        emit(status="connecting",message="Temporary endpoint received. Checking public HTTPS and unauthenticated denial (up to 40 seconds).")
+        emit(status="connecting",message="Temporary endpoint received. Checking public HTTPS and unauthenticated denial (up to 75 seconds).")
         verified=False
-        deadline=time.monotonic()+40
+        deadline=time.monotonic()+75
         while not stopping.is_set() and proc.poll() is None and time.monotonic()<deadline:
-            if public_probe(base):
+            if public_probe(base) and not stopping.is_set() and proc.poll() is None:
                 verified=True
                 break
+            if verifier:
+                emit(status="connecting",message="Public check: "+verifier.last.replace("_"," ")+". Retrying safely.")
             stopping.wait(2)
         if not verified:
             code=proc.poll()
             message=("Startup cancelled." if stopping.is_set() else
                      f"Cloudflared exited {code} during public verification." if code is not None else
-                     "Public HTTPS/authentication check failed. Closed safely.")
+                     ("Public verification failed: "+verifier.last.replace("_"," ")+". Closed safely." if verifier else "Public HTTPS/authentication check failed. Closed safely."))
             emit(status="stopped" if stopping.is_set() else "tunnel_failed",message=message)
             return 1
         stage="creating local pairing credentials"
@@ -155,7 +141,7 @@ def run(public_probe=verify_public):
             return dict(status="ready",**info,pairing_code=pair if info["pair_expires_in"] else "",
                         **mca.core.lease_info(),tools=len(mca.TOOLS),
                         public_https_verified=True,
-                        message="Public HTTPS verified. Pair in ChatGPT and verify authenticated tool use.")
+                        message=("Public HTTPS verified via "+verifier.route+". Pair in ChatGPT and verify authenticated tool use." if verifier else "Public HTTPS verified. Pair in ChatGPT and verify authenticated tool use."))
         emit(**status())
         stage="serving authenticated MCP"
         while not stopping.is_set() and proc.poll() is None:

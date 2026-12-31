@@ -32,6 +32,84 @@ class TestIntegrated(unittest.TestCase):
         for resource,denied,result in [(base+"/mcp",True,True),("https://wrong.invalid/mcp",True,False),(base+"/mcp",False,False)]:
             with patch("auto_remote.urllib.request.build_opener",return_value=FakeOpener(resource,denied)):
                 self.assertEqual(verify_public(base),result)
+    def test_doh_exact_question_cname_and_public_addresses(self):
+        from public_probe import dns_answers
+        host="test-tunnel.trycloudflare.com"
+        data={"Status":0,"Question":[{"name":host+".","type":1}],"Answer":[
+            {"name":host+".","type":5,"data":"alias.example."},
+            {"name":"alias.example.","type":1,"data":"104.16.1.1"},
+            {"name":"alias.example.","type":1,"data":"127.0.0.1"},
+            {"name":"alias.example.","type":1,"data":"10.1.1.1"},
+            {"name":"alias.example.","type":1,"data":"224.0.0.1"},
+            {"name":"unrelated.example.","type":1,"data":"8.8.8.8"},
+        ]}
+        self.assertEqual(dns_answers(json.dumps(data).encode(),host,1),["104.16.1.1"])
+        self.assertEqual(dns_answers(json.dumps(data).encode(),"wrong.trycloudflare.com",1),[])
+        data["Status"]=3
+        self.assertEqual(dns_answers(json.dumps(data).encode(),host,1),[])
+    def test_dns_fallback_requires_exact_metadata_and_401(self):
+        import socket
+        from unittest.mock import patch
+        from public_probe import PublicVerifier, RESOURCE_PATH
+        base="https://test-tunnel.trycloudflare.com"; host=base[8:]
+        def failing_fetch(*args):
+            raise urllib.error.URLError(socket.gaierror(7,"no address"))
+        def direct(h,ip,path,payload=None,**kw):
+            self.assertEqual(h,host);self.assertEqual(ip,"104.16.1.1")
+            if payload is None:
+                return 200,{},json.dumps({"resource":base+"/mcp","authorization_servers":[base]}).encode()
+            return 401,{"WWW-Authenticate":"Bearer resource_metadata="+base+RESOURCE_PATH},b""
+        v=PublicVerifier()
+        with patch("public_probe.system_fetch",return_value=failing_fetch),patch("public_probe.resolve_at",return_value=(["104.16.1.1"],"DOH_RESOLVED")) as resolver,patch("public_probe.direct_fetch",side_effect=direct):
+            self.assertTrue(v.check(base));self.assertEqual(v.route,"secure DNS fallback")
+            self.assertEqual(resolver.call_args.args[1],host)
+        for response in [(200,{},b""),(401,{},b"")]:
+            def bad(h,ip,path,payload=None,**kw):
+                return direct(h,ip,path,payload) if payload is None else response
+            with patch("public_probe.system_fetch",return_value=failing_fetch),patch("public_probe.resolve_at",return_value=(["104.16.1.1"],"DOH_RESOLVED")),patch("public_probe.direct_fetch",side_effect=bad):
+                self.assertFalse(PublicVerifier().check(base))
+    def test_non_dns_failures_do_not_trigger_resolver(self):
+        import ssl
+        from unittest.mock import patch
+        from public_probe import PublicVerifier
+        base="https://test-tunnel.trycloudflare.com"
+        def certificate_error(*args):
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("bad certificate"))
+        with patch("public_probe.system_fetch",return_value=certificate_error),patch("public_probe.resolve_at") as resolver:
+            v=PublicVerifier();self.assertFalse(v.check(base));self.assertEqual(v.last,"TLS_CERTIFICATE_ERROR")
+            resolver.assert_not_called()
+        with patch("public_probe.system_fetch",return_value=lambda *args: (200,{},b'{}')),patch("public_probe.resolve_at") as resolver:
+            v=PublicVerifier();self.assertFalse(v.check(base));self.assertEqual(v.last,"METADATA_MISMATCH")
+            resolver.assert_not_called()
+    def test_doh_bootstrap_preserves_tls_hostname_and_trust(self):
+        import ssl
+        from unittest.mock import patch
+        from public_probe import VerifiedIPConnection,host_for,safe_ip
+        c=VerifiedIPConnection("dns.google","8.8.8.8")
+        self.assertTrue(c.tls_context.check_hostname)
+        self.assertEqual(c.tls_context.verify_mode,ssl.CERT_REQUIRED)
+        with patch("public_probe.socket.socket") as sock,patch.object(c.tls_context,"wrap_socket") as wrap:
+            c.connect()
+            sock.return_value.connect.assert_called_once_with(("8.8.8.8",443))
+            wrap.assert_called_once_with(sock.return_value,server_hostname="dns.google")
+        self.assertIsNone(safe_ip("192.168.1.1"))
+        self.assertIsNone(safe_ip("::ffff:8.8.8.8"))
+        for url in ("http://abc.trycloudflare.com","https://abc.trycloudflare.com.evil.test","https://abc.trycloudflare.com/mcp"):
+            with self.assertRaises(ValueError):host_for(url)
+        with self.assertRaises(ValueError):VerifiedIPConnection("unrelated.example","8.8.8.8")
+        with self.assertRaises(ValueError):VerifiedIPConnection("dns.google","127.0.0.1")
+    def test_doh_provider_rotation_and_no_insecure_fallback(self):
+        import socket
+        from unittest.mock import patch
+        from public_probe import PublicVerifier,PROVIDERS
+        base="https://test-tunnel.trycloudflare.com"
+        def dns_error(*args):raise urllib.error.URLError(socket.gaierror(7,"no address"))
+        with patch("public_probe.system_fetch",return_value=dns_error),patch("public_probe.resolve_at",return_value=([],"DOH_NO_PUBLIC_ADDRESS")) as resolver,patch("public_probe.direct_fetch") as fetch:
+            v=PublicVerifier()
+            for _ in range(8):self.assertFalse(v.check(base))
+            self.assertEqual([c.args[0] for c in resolver.call_args_list],list(PROVIDERS)*2)
+            self.assertEqual([c.args[2] for c in resolver.call_args_list],[1]*4+[28]*4)
+            fetch.assert_not_called()
     def test_tunnel_exit_reports_safe_stage_and_exit_code(self):
         with tempfile.TemporaryDirectory() as td:
             root=pathlib.Path(td)

@@ -30,7 +30,7 @@ public final class McaActivity extends Activity {
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
-        add("Termux MCP · V4.3",24);
+        add("Termux MCP · V4.4",24);
         summary=add("Stopped",18);
         setup=button("Install / update required packages",()->new AlertDialog.Builder(this)
             .setTitle("Install Termux packages?")

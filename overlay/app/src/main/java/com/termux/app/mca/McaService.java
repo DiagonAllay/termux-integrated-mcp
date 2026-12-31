@@ -87,7 +87,7 @@ public final class McaService extends Service {
     }
     private void unpack() throws IOException {
         if(!assetsDir.isDirectory()&&!assetsDir.mkdirs()) throw new IOException("Cannot create assets directory");
-        for(String name:new String[]{"mca.py","mca_full.py","remote_mcp.py","auto_remote.py"}) {
+        for(String name:new String[]{"mca.py","mca_full.py","remote_mcp.py","auto_remote.py","public_probe.py"}) {
             File dest=new File(assetsDir,name),tmp=File.createTempFile("mca-", ".tmp",assetsDir);
             try(InputStream in=getAssets().open("mca/"+name);OutputStream out=new FileOutputStream(tmp)) {
                 byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);

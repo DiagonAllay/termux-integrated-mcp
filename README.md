@@ -100,6 +100,22 @@ stages and numeric exit codes, not raw package, tunnel or OAuth logs.
 No authentication or tool permissions are changed. The real device connection
 remains to be qualified.
 
+## V4.4 scoped encrypted DNS fallback
+
+V4.3 device diagnostics twice verified the local metadata and unauthenticated
+401 challenge and registered the Cloudflare QUIC/HTTP2 transport, but reported
+Android DNS resolution failure for the public endpoint. V4.4 uses Android's
+normal HTTPS path first; only a resolver error enables a bounded DNS-over-HTTPS
+lookup for the exact allocated Quick Tunnel hostname. Google and Cloudflare
+public resolvers are tried over TLS using published bootstrap IPs. Public
+addresses are validated, HTTPS retains the original hostname, SNI and platform
+certificate validation, and both exact metadata and 401 checks remain
+required. No global DNS setting is changed. No tokens, pairing credentials or
+user data are sent to the DNS service. Status shows the actual failure stage.
+The fallback only affects the adapter's verification; the browser and ChatGPT
+must separately be able to resolve and access the actual tunnel. Live Android
+DNS fallback, transport and ChatGPT pairing remain unverified.
+
 ## Phone qualification (after a real signed APK is available)
 
 1. Verify APK manifest/package, signature, ABI and build provenance. Retain
