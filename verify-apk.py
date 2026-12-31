@@ -33,7 +33,7 @@ def verify(apk, aapt):
     aapt2 = str(Path(aapt).with_name("aapt2"))
     resources = subprocess.check_output([aapt2,"dump","resources",str(apk)],text=True)
     match = re.search(r"(?m)^\s*resource (0x[0-9a-f]+) id/mca_open_button\s*$",resources)
-    layouts = re.search(r"(?m)^\s*resource 0x[0-9a-f]+ layout/activity_termux[ \t]*\n((?:[ \t]+(?!resource )[^\n]*\n)+)",resources)
+    layouts = re.search(r"(?m)^[ \t]*resource 0x[0-9a-f]+ layout/activity_termux[ \t]*\n((?:(?![ \t]*(?:resource|type|Package)\b)[^\n]*\n)+)",resources)
     if not match or not layouts:
         raise ValueError("MCP navigation resources missing.")
     paths = re.findall(r"\(file\) (res/[^ \n]+\.xml)",layouts.group(1))
