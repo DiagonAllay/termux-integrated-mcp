@@ -29,9 +29,21 @@ def verify(apk, aapt):
                 candidates.append(block)
         if len(candidates) != 1 or not re.search(r"android:exported[^\n]*(?:0x0+|false)(?:\s|$)", candidates[0]):
             raise ValueError("Missing verified nonexported component: "+cls)
-    layout = subprocess.check_output([aapt,"dump","xmltree",str(apk),"res/layout/activity_termux.xml"],text=True)
-    if not re.search(r'android:text[^\n]*"MCP"',layout):
-        raise ValueError("Visible MCP navigation button missing from Terminal layout.")
+    # AGP may shrink resource ZIP paths. Resolve the actual path from the table.
+    aapt2 = str(Path(aapt).with_name("aapt2"))
+    resources = subprocess.check_output([aapt2,"dump","resources",str(apk)],text=True)
+    match = re.search(r"(?m)^\s*resource (0x[0-9a-f]+) id/mca_open_button\s*$",resources)
+    layouts = re.search(r"(?m)^\s*resource 0x[0-9a-f]+ layout/activity_termux[ \t]*\n((?:[ \t]+(?!resource )[^\n]*\n)+)",resources)
+    if not match or not layouts:
+        raise ValueError("MCP navigation resources missing.")
+    paths = re.findall(r"\(file\) (res/[^ \n]+\.xml)",layouts.group(1))
+    if not paths:
+        raise ValueError("Terminal layout path not found.")
+    resource_id = match.group(1)
+    for path in paths:
+        layout = subprocess.check_output([aapt,"dump","xmltree",str(apk),path],text=True)
+        if not re.search(r'android:text[^\n]*"MCP"',layout) or resource_id not in layout:
+            raise ValueError("Visible MCP navigation button missing from Terminal layout.")
     with zipfile.ZipFile(apk) as z:
         names=z.namelist()
         if len(names)!=len(set(names)): raise ValueError("Duplicate APK entries.")
