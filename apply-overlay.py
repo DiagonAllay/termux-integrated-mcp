@@ -9,6 +9,8 @@ ROOT=Path(__file__).resolve().parent
 FILES={
  "app/src/main/AndroidManifest.xml":"992de637ff405080c32be805eecf2e3e0a35e3bc",
  "app/src/main/java/com/termux/app/TermuxActivity.java":"243e1709dc5f2a0f99fdc9216388306c24944142",
+ "app/src/main/res/layout/activity_termux.xml":"c30354ef9c9e608193836ecfa4439bef5a1454c9",
+ "app/build.gradle":"386c5682b3799458bf00077850ababf934c9110a",
 }
 def blob(data):
     return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
@@ -22,7 +24,8 @@ def apply(root):
         data=p.read_bytes()
         if blob(data)!=sha:raise SystemExit(f"Source pin mismatch: {name}; no edits applied.")
         contents[name]=data.decode("utf-8")
-    manifest,activity=FILES
+    manifest,activity,layout,gradle=FILES
+    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1003")
     contents[manifest]=replace_once(contents[manifest],"    </application>",'''
         <!-- Integrated MCP UI and supervisor are intentionally not exported. -->
         <activity android:name=".app.mca.McaActivity" android:exported="false" />
@@ -38,6 +41,30 @@ def apply(root):
         "        if (item.getItemId() == 4812) {\n"
         "            startActivity(new Intent(this, com.termux.app.mca.McaActivity.class));\n"
         "            return true;\n        }")
+    # Visible terminal-native navigation; the control activity remains nonexported.
+    contents[layout]=replace_once(contents[layout],
+        '        <androidx.drawerlayout.widget.DrawerLayout',
+        """        <Button
+            android:id="@+id/mca_open_button"
+            android:layout_width="84dp"
+            android:layout_height="40dp"
+            android:layout_alignParentTop="true"
+            android:layout_alignParentEnd="true"
+            android:text="MCP"
+            android:textAllCaps="false"
+            android:contentDescription="Open Termux MCP controls" />
+
+        <androidx.drawerlayout.widget.DrawerLayout""")
+    contents[layout]=replace_once(contents[layout],
+        '            android:layout_alignParentTop="true"\n            android:layout_above="@+id/terminal_toolbar_view_pager"',
+        '            android:layout_below="@id/mca_open_button"\n            android:layout_above="@+id/terminal_toolbar_view_pager"')
+    contents[activity]=replace_once(contents[activity],
+        "        setContentView(R.layout.activity_termux);",
+        "        setContentView(R.layout.activity_termux);\n"
+        "        View mcaButton = findViewById(R.id.mca_open_button);\n"
+        "        if (android.os.Build.VERSION.SDK_INT >= 26) {\n"
+        "            mcaButton.setOnClickListener(v -> startActivity(new Intent(this, com.termux.app.mca.McaActivity.class)));\n"
+        "        } else mcaButton.setVisibility(View.GONE);")
     assets=list((ROOT/"overlay").rglob("*"))
     for src in assets:
         if src.is_file() and "__pycache__" not in src.parts:

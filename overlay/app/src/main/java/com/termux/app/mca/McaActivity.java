@@ -1,8 +1,11 @@
 package com.termux.app.mca;
 
 import android.app.*;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.*;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.*;
 import org.json.JSONObject;
@@ -11,11 +14,12 @@ public final class McaActivity extends Activity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private LinearLayout body;
     private TextView summary,details;
-    private Button arm,disarm,pair,stop,start,setup,refresh;
+    private Button arm,disarm,pair,stop,start,setup,refresh,credentials;
+    private AlertDialog credentialDialog;
     private final Runnable tick=new Runnable(){public void run(){render();handler.postDelayed(this,1500);}};
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        // This screen contains no credentials, so Android screenshots are allowed.
         ScrollView scroll=new ScrollView(this);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
@@ -30,14 +34,15 @@ public final class McaActivity extends Activity {
         stop=button("Stop & disarm",()->send("stop"));
         refresh=button("Refresh status",()->send("status"));
         add("Connection",20);
-        details=add("",15);details.setTextIsSelectable(true);
+        details=add("",16);
+        credentials=button("Show private connection details",this::showCredentials);
         pair=button("Generate new pairing code",()->send("pair"));
         arm=button("Arm for 5 minutes",()->new AlertDialog.Builder(this)
             .setTitle("Allow bounded device actions?")
             .setMessage("Only the paired MCP client can request tools. Arbitrary command requests remain queued for local terminal review.")
             .setPositiveButton("Arm",(d,w)->send("arm")).setNegativeButton("Cancel",null).show());
         disarm=button("Disarm",()->send("disarm"));
-        add("First setup: register the HTTPS MCP URL in ChatGPT's supported plugin setup on the web. Use the displayed OAuth client details and pairing code. The development tunnel URL changes when restarted. Keep credentials private; no model API key is needed.",15);
+        add("First setup: register the HTTPS MCP URL in ChatGPT's supported plugin setup on the web. Use the private connection details and pairing code. The development tunnel URL changes when restarted. Keep credentials private; no model API key is needed.",15);
         add("Local command review (in Termux):\nMCA_STATE_DIR=\"$HOME/.mca-integrated-v4\" python \"$HOME/../mca-integrated-v4/mca_full.py\" pending\n\nTo approve, replace pending with approve REQUEST_ID after inspecting the exact request.",14);
         button("Return to terminal",()->finish());
         render();
@@ -50,6 +55,47 @@ public final class McaActivity extends Activity {
         else startService(i);
         if("start".equals(action)||"setup".equals(action)){start.setEnabled(false);setup.setEnabled(false);}
     }
+    private void copyPrivate(String value){
+        if(value.isEmpty())return;
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if(clipboard==null)return;
+        ClipData clip=ClipData.newPlainText("MCP connection detail",value);
+        PersistableBundle extras=new PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+        clip.getDescription().setExtras(extras);
+        clipboard.setPrimaryClip(clip);
+        Toast.makeText(this,"Copied private detail",Toast.LENGTH_SHORT).show();
+    }
+    private void privateRow(LinearLayout layout,String label,String value){
+        TextView t=new TextView(this);t.setText(label+"\n"+(value.isEmpty()?"Used or expired":value));t.setTextSize(15);t.setPadding(0,10,0,4);
+        t.setTextIsSelectable(true);t.setSaveEnabled(false);layout.addView(t);
+        Button b=new Button(this);b.setText("Copy "+label);b.setAllCaps(false);b.setEnabled(!value.isEmpty());
+        b.setOnClickListener(v->copyPrivate(value));layout.addView(b);
+    }
+    private void showCredentials(){
+        try {
+            JSONObject data=new JSONObject(McaService.state);
+            if(!"ready".equals(data.optString("status")))return;
+            if(credentialDialog!=null)credentialDialog.dismiss();
+            ScrollView scroll=new ScrollView(this);
+            LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
+            int pad=(int)(16*getResources().getDisplayMetrics().density);content.setPadding(pad,0,pad,pad);
+            scroll.addView(content);
+            privateRow(content,"MCP URL",data.optString("mcp_url"));
+            privateRow(content,"OAuth client ID",data.optString("client_id"));
+            privateRow(content,"OAuth client secret",data.optString("client_secret"));
+            privateRow(content,"Pairing code",data.optString("pairing_code"));
+            AlertDialog d=new AlertDialog.Builder(this).setTitle("Private connection details")
+                .setView(scroll).setPositiveButton("Close",null).create();
+            Window w=d.getWindow();
+            if(w==null)return;
+            // Fail closed: never show secrets in a window lacking screenshot protection.
+            w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            credentialDialog=d;
+            d.setOnDismissListener(x->{if(credentialDialog==d)credentialDialog=null;});
+            d.show();
+        }catch(Exception ignored){}
+    }
     private void render(){
         try {
             JSONObject data=new JSONObject(McaService.state);
@@ -58,13 +104,21 @@ public final class McaActivity extends Activity {
             boolean active=ready||"connecting".equals(s)||"starting".equals(s)||"installing".equals(s);
             summary.setText((ready?"Public HTTPS verified · "+data.optInt("tools")+" tools":s.replace('_',' '))+"\n"+data.optString("message","")+(ready?"\nAuthenticated initialization: "+data.optInt("mcp_initialize_count")+" · discovery: "+data.optInt("mcp_tools_list_count")+" · safe tool calls: "+data.optInt("mcp_safe_probe_count"):""));
             if(ready){
-                String code=data.optString("pairing_code");
-                details.setText("MCP URL\n"+data.optString("mcp_url")+"\n\nOAuth client ID\n"+data.optString("client_id")+"\n\nOAuth client secret\n"+data.optString("client_secret")+"\n\nLocal pairing code\n"+(code.isEmpty()?"Used or expired":code)+"\n\n"+(data.optBoolean("armed")?"Armed · "+data.optInt("seconds_remaining")+" seconds remaining":"Disarmed"));
-            }else details.setText("No active endpoint.");
+                details.setText((data.optBoolean("armed")?"Armed · "+data.optInt("seconds_remaining")+" seconds remaining":"Disarmed")
+                    +"\n"+(data.optInt("authenticated_tokens")>0?"Authenticated token issued":"Awaiting OAuth pairing")
+                    +"\nPairing code: "+(data.optInt("pair_expires_in")>0?"available":"used or expired"));
+            }else{
+                details.setText("No active endpoint.");
+                if(credentialDialog!=null)credentialDialog.dismiss();
+            }
             start.setEnabled(!active);setup.setEnabled(!active);stop.setEnabled(active);
-            arm.setEnabled(ready);disarm.setEnabled(ready);pair.setEnabled(ready);refresh.setEnabled(ready);
+            arm.setEnabled(ready);disarm.setEnabled(ready);pair.setEnabled(ready);refresh.setEnabled(ready);credentials.setEnabled(ready);
         }catch(Exception ignored){}
     }
     @Override protected void onResume(){super.onResume();handler.post(tick);}
-    @Override protected void onPause(){handler.removeCallbacks(tick);super.onPause();}
+    @Override protected void onPause(){
+        handler.removeCallbacks(tick);
+        if(credentialDialog!=null)credentialDialog.dismiss();
+        super.onPause();
+    }
 }

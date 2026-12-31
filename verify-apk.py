@@ -14,6 +14,8 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1003' versionName='0\.118\.3-mca\.4\.2'", badging, re.M):
+        raise ValueError("Expected V4.2 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
@@ -27,6 +29,9 @@ def verify(apk, aapt):
                 candidates.append(block)
         if len(candidates) != 1 or not re.search(r"android:exported[^\n]*(?:0x0+|false)(?:\s|$)", candidates[0]):
             raise ValueError("Missing verified nonexported component: "+cls)
+    layout = subprocess.check_output([aapt,"dump","xmltree",str(apk),"res/layout/activity_termux.xml"],text=True)
+    if not re.search(r'android:text[^\n]*"MCP"',layout):
+        raise ValueError("Visible MCP navigation button missing from Terminal layout.")
     with zipfile.ZipFile(apk) as z:
         names=z.namelist()
         if len(names)!=len(set(names)): raise ValueError("Duplicate APK entries.")

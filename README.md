@@ -77,6 +77,16 @@ artifact and use `sign-release.sh` on a private trusted host; retain the
 private signing key securely for upgrades. Standard public runner compute is
 free; artifact storage limits may still apply to the account.
 
+## V4.2 navigation update
+
+The terminal has a visible MCP button above its drawer. The status screen
+contains no connection credentials and permits screenshots; use **Show private
+connection details** for credentials in a screenshot-protected dialog. Copy
+buttons mark clipboard contents sensitive. The update increments Android
+versionCode to 1003. Installation over V4.1 is intended using the same signing
+certificate and package, without clearing Termux data. Device verification is
+still required.
+
 ## Phone qualification (after a real signed APK is available)
 
 1. Verify APK manifest/package, signature, ABI and build provenance. Retain
@@ -89,7 +99,7 @@ free; artifact storage limits may still apply to the account.
    package manager and file access. Restore appropriate personal files only
    through a reviewed process. Do not blindly restore stale credentials,
    leases, processes or old runtime directories.
-3. Long press in a terminal and select Termux MCP. Install/update packages or
+3. Tap the visible MCP button at the top of the terminal (or long press in the terminal and select Termux MCP). Install/update packages or
    start the remote endpoint. Verify cloudflared version is at least 2026.10.2.
    Actual Android integration, including package provisioning, is pending.
 4. Register the displayed MCP URL in the supported ChatGPT web workspace
