@@ -2,7 +2,7 @@ name: Build Termux Integrated ARM64
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, mca-v4.7]
     paths:
       - '.github/workflows/build-android.yml'
       - 'overlay/**'
@@ -31,6 +31,14 @@ jobs:
           python3 tests/test_full.py
           python3 tests/test_protocol.py
           python3 tests/test_integrated.py
+      - name: Node for gateway SQLite protocol tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Verify API key and existing OAuth gateway paths
+        run: |
+          python3 tests/test_api_key.py
+          node tests/test_gateway_pair.mjs
       - name: Check out pinned upstream
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
