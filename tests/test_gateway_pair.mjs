@@ -130,3 +130,56 @@ assert.equal((await req("/token","POST",new URLSearchParams({...Object.fromEntri
 assert.equal((await(await req(route+"status","POST",{hash:newPairHash},key)).json()).state,"used");
 assert.ok(!JSON.stringify(revoked).includes(newTokens.access_token));
 console.log("V4.6 policy passed: authenticated strict settings/CAS, real bounded TTLs, disabled proof, revocation and redacted counters.");
+// V4.7: API-key auth is isolated from OAuth and device-management credentials.
+const kroute="/device/keys/", keyPath="/mcp-key", apiKey="mca_"+"7".repeat(64), replacement="mca_"+"8".repeat(64);
+const keyStatus=async()=>await(await req(kroute+"status","POST",{},key)).json();
+let ks=await keyStatus();assert.deepEqual(ks,{version:1,marker:"MCA-GATEWAY-PROOF-V1",revision:0,active:false,seconds:0});
+for(const credential of [undefined,access,key,secret,pair,apiKey]) {
+ const unauth=await req(keyPath,"POST",rpc("initialize"),credential);
+ assert.equal(unauth.status,401);assert.equal(unauth.headers.get("WWW-Authenticate"),"Bearer");
+}
+assert.equal((await req(kroute+"rotate","POST",{revision:0,hash:hash(apiKey),days:30},apiKey)).status,401);
+assert.equal((await req(kroute+"rotate","POST",{revision:0,hash:hash(apiKey),days:30},access)).status,401);
+for(const bad of [{revision:0,hash:apiKey,days:30},{revision:0,hash:hash(apiKey),days:365},{revision:0,hash:hash(apiKey),days:30,more:true}])assert.equal((await req(kroute+"rotate","POST",bad,key)).status,400);
+// Establish an OAuth token at the same time as the API key. Key changes must not touch it.
+db.prepare("INSERT INTO oauth_tokens(hash,kind,expires) VALUES(?,?,?)").run(hash(access),"access",t()+600);
+const oauthSnapshot=db.prepare("SELECT * FROM oauth_tokens ORDER BY hash").all();
+assert.equal((await req(kroute+"rotate","POST",{revision:0,hash:hash(apiKey),days:30},key)).status,200);
+ks=await keyStatus();assert.equal(ks.revision,1);assert.equal(ks.active,true);assert.ok(ks.seconds>=30*86400-1);assert.ok(!JSON.stringify(ks).includes(hash(apiKey)));
+assert.equal((await req(kroute+"rotate","POST",{revision:0,hash:hash(replacement),days:7},key)).status,409);
+assert.equal((await req("/mcp","POST",rpc("initialize"),apiKey)).status,401);
+assert.equal((await req("/device/poll","POST",{},apiKey)).status,401);
+assert.equal((await req("/device/manage/status","POST",{},apiKey)).status,401);
+assert.equal((await req(kroute+"status","POST",{},apiKey)).status,401);
+assert.equal((await req(keyPath+"?key="+apiKey,"POST",rpc("initialize"))).status,401);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),apiKey,{Origin:"https://evil.example"})).status,403);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),apiKey)).status,200);
+const keyList=async token=>await(await req(keyPath,"POST",rpc("tools/list"),token)).json();
+assert.deepEqual((await keyList(apiKey)).result.tools,[]); // inherits existing probe disable
+const keyDenied=await(await req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),apiKey)).json();assert.equal(keyDenied.result.isError,true);
+db.prepare("UPDATE gateway_policy SET probe_enabled=1 WHERE id=1").run();
+assert.deepEqual((await keyList(apiKey)).result.tools.map(x=>x.name),["mobile_ping"]);
+assert.equal((await(await req(keyPath,"POST",rpc("tools/call",{name:"termux_request_command",arguments:{}}),apiKey)).json()).error.code,-32602);
+assert.equal((await(await req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{cmd:"anything"}}),apiKey)).json()).error.code,-32602);
+const keyPing=req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),apiKey);
+let kp;
+for(let i=0;i<20;i++){kp=await(await req("/device/poll","POST",{},key)).json();if(kp.job)break;await new Promise(r=>setTimeout(r,10));}
+assert.ok(kp.job?.claim);assert.equal((await req("/device/result","POST",kp.job,key)).status,200);
+assert.equal((await req("/device/result","POST",kp.job,key)).status,409);
+assert.deepEqual(JSON.parse((await(await keyPing).json()).result.content[0].text),{ok:true,result:"PHONE_ROUND_TRIP_OK",challenge:kp.job.challenge});
+assert.equal(db.prepare("SELECT count(*) AS n FROM probe_job").get().n,0);
+assert.equal((await req(kroute+"rotate","POST",{revision:1,hash:hash(replacement),days:7},key)).status,200);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),apiKey)).status,401);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),replacement)).status,200);
+assert.equal((await req(kroute+"revoke","POST",{revision:1,confirm:"REVOKE"},key)).status,409);
+assert.equal((await req(kroute+"revoke","POST",{revision:2,confirm:"REVOKE"},key)).status,200);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),replacement)).status,401);
+assert.equal((await keyStatus()).active,false);
+assert.deepEqual(db.prepare("SELECT * FROM oauth_tokens ORDER BY hash").all(),oauthSnapshot);
+assert.equal((await req("/mcp","POST",rpc("initialize"),access)).status,200);
+assert.equal((await req(kroute+"rotate","POST",{revision:3,hash:hash(replacement),days:7},key)).status,200);
+db.prepare("UPDATE mcp_api_key SET expires=? WHERE id=1").run(t()-1);
+assert.equal((await req(keyPath,"POST",rpc("initialize"),replacement)).status,401);
+assert.equal((await keyStatus()).active,false);
+assert.ok(!JSON.stringify(db.prepare("SELECT * FROM mcp_api_key").all()).includes(replacement));
+console.log("V4.7 API-key proof passed: disabled by default, bearer-only, scoped endpoint, hash-only store, CAS, expiry, rotation/revocation, inherited policy, same phone proof, OAuth unchanged.");
