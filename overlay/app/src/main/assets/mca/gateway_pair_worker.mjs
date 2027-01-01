@@ -48,6 +48,34 @@ const bearer=req=>{const a=req.headers.get("Authorization")||"";return a.startsW
 function meta(base){return {issuer:base,authorization_response_iss_parameter_supported:true,authorization_endpoint:base+"/authorize",token_endpoint:base+"/token",response_types_supported:["code"],grant_types_supported:["authorization_code","refresh_token"],code_challenge_methods_supported:["S256"],token_endpoint_auth_methods_supported:["client_secret_basic","client_secret_post"],scopes_supported:[SCOPE]};}
 function protectedMeta(base){return {resource:base+"/mcp",authorization_servers:[base],scopes_supported:[SCOPE],bearer_methods_supported:["header"]};}
 const validHex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+// A separate, opt-in owner key; never usable at OAuth or device-management routes.
+const validAPIKey=x=>typeof x==="string"&&/^mca_[0-9a-f]{64}$/.test(x);
+const KEY_DAYS=[7,30,90];
+async function apiKeyStatus(db){
+  const v=await row(db,"SELECT revision,hash,expires FROM mcp_api_key WHERE id=1");
+  if(!v||!Number.isSafeInteger(v.revision))throw Error("key policy");
+  const seconds=v.hash?Math.max(0,v.expires-now()):0;
+  return response({version:1,marker:MARKER,revision:v.revision,active:seconds>0,seconds});
+}
+async function manageAPIKey(p,db,u){
+  const marker=await row(db,"SELECT marker FROM gateway_marker WHERE id=1");
+  if(marker?.marker!==MARKER)return response({error:"proof_mismatch"},409);
+  if(u.pathname==="/device/keys/status"&&Object.keys(p).length===0)return await apiKeyStatus(db);
+  if(!Number.isSafeInteger(p.revision)||p.revision<0)return response({error:"invalid_request"},400);
+  let changed;
+  if(u.pathname==="/device/keys/rotate"&&Object.keys(p).length===3&&validHex(p.hash)&&KEY_DAYS.includes(p.days)){
+    changed=await row(db,"UPDATE mcp_api_key SET hash=?,expires=?,revision=revision+1 WHERE id=1 AND revision=? RETURNING revision",p.hash,now()+p.days*86400,p.revision);
+  }else if(u.pathname==="/device/keys/revoke"&&Object.keys(p).length===2&&p.confirm==="REVOKE"){
+    changed=await row(db,"UPDATE mcp_api_key SET hash=NULL,expires=0,revision=revision+1 WHERE id=1 AND revision=? RETURNING revision",p.revision);
+  }else return response({error:"invalid_request"},400);
+  if(!changed)return response({error:"stale_key_settings"},409);
+  return await apiKeyStatus(db);
+}
+async function apiKeyHash(req,env){
+  const key=bearer(req);if(!validAPIKey(key))return null;
+  const h=await hash(key);
+  return await row(env.DB,"SELECT id FROM mcp_api_key WHERE id=1 AND hash=? AND expires>?",h,now())?h:null;
+}
 const LIMITS={pair_seconds:[900,1800,3600,7200],access_seconds:[300,900,1800],refresh_seconds:[3600,21600,43200,86400],code_seconds:[90,180,300],probe_enabled:[0,1]};
 const validSettings=p=>Object.keys(LIMITS).every(k=>LIMITS[k].includes(p[k]));
 async function policy(db){
@@ -190,6 +218,7 @@ async function device(req,u,env){
   if(req.method!=="POST")return response({error:"method_not_allowed"},405);
   if(!await equal(bearer(req),env.DEVICE_KEY))return response({error:"unauthorized"},401);
   const p=await json(req),db=env.DB,t=now();
+  if(u.pathname.startsWith("/device/keys/"))return await manageAPIKey(p,db,u);
   if(u.pathname.startsWith("/device/manage/"))return await manage(req,p,db,t,u);
   // Device-only pairing management. No OAuth token or public request can renew.
   if(u.pathname==="/device/pair/status" || u.pathname==="/device/pair/renew"){
@@ -233,8 +262,12 @@ async function device(req,u,env){
   }
   return response({error:"not_found"},404);
 }
-async function mcp(req,env){
-  if(!await authorized(req,env))return challenge(env.BASE);
+async function mcp(req,env,keyMode=false){
+  let keyHash=null;
+  if(keyMode){
+    keyHash=await apiKeyHash(req,env);
+    if(!keyHash)return response({error:"unauthorized"},401,{"WWW-Authenticate":"Bearer"});
+  }else if(!await authorized(req,env))return challenge(env.BASE);
   if(req.method!=="POST")return response(null,405,{Allow:"POST"});
   const msg=await json(req);const id=msg.id;
   if(msg.jsonrpc!=="2.0"||typeof msg.method!=="string"||("id" in msg&&!(typeof id==="string"||Number.isInteger(id))))return rpcError(null,-32600,"Invalid request");
@@ -249,7 +282,8 @@ async function mcp(req,env){
   const db=env.DB,t=now(),job=random(),nonce=random();
   if(!(await policy(db)).probe_enabled)return toolError(id,"Phone probe disabled by owner.");
   await run(db,"DELETE FROM probe_job WHERE expires<=?",t);
-  const inserted=await row(db,"INSERT OR IGNORE INTO probe_job(slot,id,challenge,state,expires) VALUES(1,?,?,'queued',?) RETURNING id",job,nonce,t+25);
+  // Recheck key validity at the atomic enqueue boundary, including rotation/revocation races.
+  const inserted=keyMode?await row(db,"INSERT OR IGNORE INTO probe_job(slot,id,challenge,state,expires) SELECT 1,?,?,'queued',? WHERE EXISTS(SELECT 1 FROM mcp_api_key WHERE id=1 AND hash=? AND expires>?) AND EXISTS(SELECT 1 FROM gateway_policy WHERE id=1 AND probe_enabled=1) RETURNING id",job,nonce,t+25,keyHash,now()):await row(db,"INSERT OR IGNORE INTO probe_job(slot,id,challenge,state,expires) VALUES(1,?,?,'queued',?) RETURNING id",job,nonce,t+25);
   if(!inserted)return toolError(id,"A phone probe is already pending. Try later.");
   try{
     // The phone only acknowledges this fixed random challenge. No commands or data.
@@ -277,6 +311,7 @@ export default {async fetch(req,env){
     if(["/authorize","/token"].includes(u.pathname))return await oauth(req,u,env);
     if(u.pathname.startsWith("/device/"))return await device(req,u,env);
     if(u.pathname==="/mcp")return await mcp(req,env);
+    if(u.pathname==="/mcp-key")return await mcp(req,env,true);
     return response({error:"not_found"},404);
   }catch{return response({error:"request_failed"},400);}
 }};
