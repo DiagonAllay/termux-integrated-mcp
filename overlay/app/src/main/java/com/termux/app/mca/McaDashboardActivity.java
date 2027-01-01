@@ -26,7 +26,7 @@ public final class McaDashboardActivity extends Activity {
     private ScrollView scroll;
     private TextView live,operation;
     private String page="home";
-    private JSONObject profile,managed,keyState;
+    private JSONObject profile,managed,keyState,cloudState;
     private boolean busy,active;
     private int generation;
     private AlertDialog privateDialog;
@@ -83,26 +83,38 @@ public final class McaDashboardActivity extends Activity {
         if(live!=null){
             String tunnel="Stopped";
             try{JSONObject s=new JSONObject(McaService.state);tunnel=s.optString("status","stopped")+" · "+s.optInt("tools",0)+" listed tools";}catch(Exception ignored){}
-            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nTemporary tunnel: "+tunnel);
+            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(McaProofService.cloudActive?"Active · "+Math.max(0,(McaProofService.cloudUntil-SystemClock.elapsedRealtime())/1000)+" sec · "+McaProofService.toolResults+" results":"Disarmed")+"\nTemporary tunnel: "+tunnel);
         }
+    }
+    private void confirmCloudArm(String auth){
+        if(McaProofService.running||McaProofService.cloudActive||tunnelActive()){
+            toast("Stop proof listener and temporary tunnel first");return;
+        }
+        String tools=config.allowedTools();
+        if(tools.isEmpty()||"mobile_ping".equals(tools)){toast("Enable at least one extended tool first");return;}
+        new AlertDialog.Builder(this).setTitle("Arm cloud tools for "+config.number("arm")+" minutes?")
+            .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. Commands require separate local keyboard approval and run with Termux permissions.\n\n"+tools.replace(",",", "))
+            .setPositiveButton("Arm locally",(d,w)->{McaProofService.startCloud(this,auth);updateLive();})
+            .setNegativeButton("Cancel",null).show();
     }
     private void show(String target){
         generation++;page=target;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.7");note("Local management · cloud proof and temporary tunnel remain separate");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.8");note("Local management · Cloudflare tools, proof and temporary tunnel");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
                 button("Stop phone proof listener",()->{McaProofService.stop(this);updateLive();});
                 opt("Advanced settings", "advanced",true);
                 row("Gateway & connection profile","Existing Cloudflare Worker, D1 and local profile","gateway");
-                row("API key authentication","Generate, rotate or revoke the separate cloud proof key","apikey");
+                row("API key authentication","Generate, rotate or revoke the cloud access key","apikey");
+                row("Cloudflare tools","Timed local arm · API key or OAuth · scoped tools","cloud");
                 row("OAuth & pairing","Private connection details, renewal controls","oauth");
                 row("Connection & service","Proof listener, reconnect and background preferences","service");
                 row("Network","Connection policy and retry settings","network");
-                row("Tools & permissions","Temporary tunnel restrictions and local arm lease","tools");
+                row("Tools & permissions","Cloud and temporary tunnel restrictions and local arm lease","tools");
                 row("Security & gateway policy","Server lifetimes, access revocation and proof permission","policy");
                 row("Diagnostics","Safe connection evidence and recent events","diag");
                 row("Backup & maintenance","Export local preferences; restore; gateway upgrade","backup");
@@ -127,7 +139,7 @@ public final class McaDashboardActivity extends Activity {
                 break;
             case "apikey":
                 title("API key authentication");
-                note("Alternative to OAuth on the same Worker and D1. Bearer authentication; mobile_ping only. Existing OAuth and temporary tunnel are unchanged.");
+                note("Alternative to OAuth on the same Worker and D1. Bearer authentication. Ping by default; additional tools require a separate local arm. OAuth and temporary tunnel are preserved.");
                 if(keyState!=null&&keyState.optBoolean("ok")){
                     field("MCP server URL",keyState.optString("api_key_url"));button("Copy API key endpoint",()->copy(keyState.optString("api_key_url")));
                     field("Key status",keyState.optBoolean("active")?"Active · up to "+((keyState.optLong("seconds")+3599)/3600)+" hours remaining":"Not active");
@@ -137,12 +149,33 @@ public final class McaDashboardActivity extends Activity {
                         .setMessage("Replaces the previous API key immediately. The new key is shown once in a protected dialog. Existing OAuth sessions are not affected.")
                         .setPositiveButton("Generate",(d,w)->{try{request("key_rotate",new JSONObject().put("revision",revision).put("days",new int[]{7,30,90}[duration.getSelectedItemPosition()]),this::onKeyResult);}catch(Exception ignored){toast("Invalid settings");}}).setNegativeButton("Cancel",null).show());
                     button("Revoke API key",()->new AlertDialog.Builder(this).setTitle("Revoke proof access key?")
-                        .setMessage("Stops new API-key requests. An already accepted harmless ping may finish. OAuth sessions are not affected.")
+                        .setMessage("Stops new API-key requests. Already claimed work may finish; new extended requests are denied. OAuth sessions are not affected.")
                         .setPositiveButton("Revoke",(d,w)->{try{request("key_revoke",new JSONObject().put("revision",revision).put("confirm","REVOKE"),this::onKeyResult);}catch(Exception ignored){}}).setNegativeButton("Cancel",null).show());
                 }else if(keyState!=null)note("Not verified · "+McaLogs.safe(keyState.optString("error")));
                 button("Check API key status",()->request("key_status",null,this::onKeyResult));
                 button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 note("In ChatGPT, choose Server URL, API key and Bearer if offered. Paste the generated key into the credential field, never the URL. If lost or a request times out, check status and generate a replacement.");
+                break;
+            case "cloud":
+                title("Cloudflare tools");live=text("",16,ACCENT);updateLive();
+                note("The existing Worker and D1 relay scoped tool arguments and results. Data can pass through Cloudflare storage; do not put secrets in tool arguments or results. No permanent remote grant or unrestricted Android access is granted.");
+                if(cloudState!=null&&cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.8 ready · disarmed");
+                else if(cloudState!=null)note("Not verified · "+McaLogs.safe(cloudState.optString("error")));
+                button("Check cloud tool support",()->request("cloud_status",null,r->{cloudState=r;show("cloud");}));
+                button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                button("Tools & permissions",()->show("tools"));
+                field("Arm duration",config.number("arm")+" minutes");
+                button("Arm API key tools",()->confirmCloudArm("key"));
+                button("Arm OAuth tools",()->confirmCloudArm("oauth"));
+                button("Stop & disarm cloud tools",()->{McaProofService.stop(this);updateLive();});
+                note("Stop the existing proof listener and temporary tunnel first. Cloud mode retains ping, but never starts on boot or automatically re-arms after expiry or network failure.");
+                note("Command requests queue only. To view and approve in the local Termux terminal, use the following command and then approve REQUEST_ID or reject REQUEST_ID. No remotely initiated approval.");
+                String cli="python -I "+new java.io.File(getFilesDir(),"mca-pairing/cloud_tools.py").getPath();
+                field("List pending command requests",cli+" pending");
+                button("Copy pending command",()->copy(cli+" pending"));
+                field("Review and approve one command",cli+" approve REQUEST_ID");
+                button("Copy approval command template",()->copy(cli+" approve REQUEST_ID"));
+                field("Reject one command",cli+" reject REQUEST_ID");
                 break;
             case "oauth":
                 title("OAuth & pairing");button("Pairing code, countdown and private credentials",()->startActivity(new Intent(this,McaPairingActivity.class)));
@@ -187,18 +220,19 @@ public final class McaDashboardActivity extends Activity {
                 button("Check gateway now",()->request("inspect",null,r->{managed=r;show("diag");}));
                 break;
             case "tools":
-                title("Temporary tunnel tool permissions");
-                boolean editable=!tunnelActive();
-                note("Changes affect the next temporary tunnel session, not the cloud gateway. The cloud gateway still exposes mobile_ping only. Stop the temporary tunnel before editing.");
+                title("Cloud and temporary tunnel permissions");
+                boolean editable=!tunnelActive()&&!McaProofService.cloudActive;
+                note("Settings apply to the next locally armed cloud or temporary tunnel session. Cloud ping remains governed by gateway policy. Stop active sessions before editing.");
                 if(!editable)button("Stop and disarm temporary tunnel",()->startService(new Intent(this,McaService.class).setAction("stop")));
+                if(McaProofService.cloudActive)button("Stop & disarm cloud tools",()->McaProofService.stop(this));
                 if(!editable)button("Refresh edit availability",()->show("tools"));
                 numbers("Local arm duration","arm","min",editable);
-                opt("Restrict temporary tunnel to read-only tools","readonly",editable);
+                opt("Restrict armed sessions to read-only tools","readonly",editable);
                 note("Local arming is required where existing tools require it. Exact command requests still need separate interactive approval in Termux. The dashboard cannot disable these safeguards.");
                 if(config.bool("advanced")){
                     for(String tool:McaSettings.TOOLS){
                         Switch s=new Switch(this);s.setText(tool.replace('_',' '));s.setTextColor(FG);s.setPadding(0,dp(4),0,dp(4));s.setChecked(config.tool(tool));s.setEnabled(editable);body.addView(s);
-                        s.setOnCheckedChangeListener((v,b)->{if(!tunnelActive())config.p.edit().putBoolean("tool_"+tool,b).apply();else{v.setEnabled(false);toast("Stop tunnel first");}});
+                        s.setOnCheckedChangeListener((v,b)->{if(!tunnelActive()&&!McaProofService.cloudActive)config.p.edit().putBoolean("tool_"+tool,b).apply();else{v.setEnabled(false);toast("Stop tunnel first");}});
                     }
                 }else button("Show individual tools",()->{config.p.edit().putBoolean("advanced",true).apply();show("tools");});
                 break;
@@ -215,11 +249,11 @@ public final class McaDashboardActivity extends Activity {
                             controls.put("refresh_seconds",serverOption("Refresh token validity",new int[]{3600,21600,43200,86400},s.optInt("refresh_seconds"),3600,"hr"));
                             controls.put("code_seconds",serverOption("Authorization code validity",new int[]{90,180,300},s.optInt("code_seconds"),1,"sec"));
                         }
-                        Switch permit=new Switch(this);permit.setTextColor(FG);permit.setText("Allow harmless cloud phone probe");permit.setChecked(s.optInt("probe_enabled")==1);body.addView(permit);
+                        Switch permit=new Switch(this);permit.setTextColor(FG);permit.setText("Allow cloud phone proof and armed tools");permit.setChecked(s.optInt("probe_enabled")==1);body.addView(permit);
                         button("Apply server settings",()->{
                             try{JSONObject data=new JSONObject(s.toString());for(Map.Entry<String,Spinner> e:controls.entrySet())data.put(e.getKey(),((Integer[])e.getValue().getTag())[e.getValue().getSelectedItemPosition()]);
                                 data.put("probe_enabled",permit.isChecked()?1:0);
-                                new AlertDialog.Builder(this).setTitle("Apply verified gateway settings?").setMessage("Changes only future expiry settings and proof availability on your existing D1. Does not enable additional device tools.")
+                                new AlertDialog.Builder(this).setTitle("Apply verified gateway settings?").setMessage("Changes future expiry and cloud access policy on the existing D1. An active cloud tools lease is invalidated; arming is local only.")
                                     .setPositiveButton("Apply",(d,w)->request("settings",json("settings",data),r->{managed=r;show("policy");})).setNegativeButton("Cancel",null).show();
                             }catch(Exception ignored){toast("Invalid selection");}
                         });
@@ -248,9 +282,9 @@ public final class McaDashboardActivity extends Activity {
                 title("Backup & maintenance");
                 note("Export and restore non-secret device preferences only. No gateway credentials, Cloudflare token, server policy, command output or account ID is included.");
                 button("Export local settings",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"MCA-local-settings.json");startActivityForResult(i,EXPORT);});
-                button("Import local settings",()->{if(tunnelActive()||McaProofService.running){toast("Stop both services before restoring");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);});
+                button("Import local settings",()->{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services before restoring");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);});
                 button("Restore local defaults",()->new AlertDialog.Builder(this).setTitle("Reset local dashboard settings?").setMessage("Stops are required first. Gateway credentials and server policy are retained. Background and boot switches are reset.")
-                    .setPositiveButton("Reset",(d,w)->{if(tunnelActive()||McaProofService.running){toast("Stop both services first");return;}config.p.edit().clear().putBoolean("migrated_v45",true).apply();show("backup");}).setNegativeButton("Cancel",null).show());
+                    .setPositiveButton("Reset",(d,w)->{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services first");return;}config.p.edit().clear().putBoolean("migrated_v45",true).apply();show("backup");}).setNegativeButton("Cancel",null).show());
                 button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 if(config.bool("advanced"))button("Import verified gateway profile",this::importProfile);
                 note("Termux files, existing APK data and original private gateway configuration are not deleted.");
@@ -264,7 +298,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.7\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.8\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
@@ -298,7 +332,7 @@ public final class McaDashboardActivity extends Activity {
         dialog.show();ui.postDelayed(()->{if(privateDialog==dialog)dialog.dismiss();},60000);
     }
     private void rotateSecret(){
-        if(tunnelActive()||McaProofService.running){toast("Stop both services before rotating credentials");return;}
+        if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services before rotating credentials");return;}
         LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(16),0,dp(16),0);
         EditText account=new EditText(this),token=new EditText(this);
         account.setSingleLine(true);account.setSaveEnabled(false);account.setHint("Cloudflare account ID");account.setText(config.account());
@@ -315,7 +349,7 @@ public final class McaDashboardActivity extends Activity {
         d.setOnDismissListener(x->{token.setText("");account.setText("");privateDialog=null;});d.show();
     }
     private void importProfile(){
-        if(tunnelActive()||McaProofService.running){toast("Stop both services before changing profile");return;}
+        if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services before changing profile");return;}
         LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(16),0,dp(16),0);
         String[] hints={"Existing Worker HTTPS base","OAuth client secret (64 hex)","Device key (64 hex)","Current pairing code (64 hex)"};EditText[] fields=new EditText[hints.length];
         for(int i=0;i<hints.length;i++){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hints[i]);e.setSaveEnabled(false);if(i>0)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);f.addView(e);fields[i]=e;}
@@ -343,7 +377,7 @@ public final class McaDashboardActivity extends Activity {
                 ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(InputStream in=getContentResolver().openInputStream(data.getData())){if(in==null)throw new IOException();byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){if(bytes.size()+n>16384)throw new IOException();bytes.write(b,0,n);}}
                 JSONObject settings=new JSONObject(new String(bytes.toByteArray(),StandardCharsets.UTF_8));
                 new AlertDialog.Builder(this).setTitle("Restore local settings?").setMessage("Applies only validated local preferences. Boot and background renewal remain disabled until explicitly enabled again.")
-                    .setPositiveButton("Restore",(d,w)->{try{if(tunnelActive()||McaProofService.running)throw new IOException();config.restore(settings);toast("Settings restored");show("backup");}catch(Exception e){toast("Restore not applied");}}).setNegativeButton("Cancel",null).show();
+                    .setPositiveButton("Restore",(d,w)->{try{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive)throw new IOException();config.restore(settings);toast("Settings restored");show("backup");}catch(Exception e){toast("Restore not applied");}}).setNegativeButton("Cancel",null).show();
             }
         }catch(Exception e){toast("File operation not verified");}
     }

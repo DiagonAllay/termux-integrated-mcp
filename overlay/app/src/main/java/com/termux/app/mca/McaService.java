@@ -49,6 +49,7 @@ public final class McaService extends Service {
         String action=i==null?"stop":i.getAction();
         if("stop".equals(action)) { requestStop(); return START_NOT_STICKY; }
         if("start".equals(action)||"setup".equals(action)) {
+            if(McaProofService.cloudActive){publish("stopped","Stop and disarm cloud tools before starting the temporary tunnel.");stopSelf();return START_NOT_STICKY;}
             if(worker!=null&&worker.isAlive()) return START_NOT_STICKY;
             startForeground(NOTIFICATION,notification());
             stopping=false;

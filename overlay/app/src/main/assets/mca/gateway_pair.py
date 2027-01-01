@@ -13,6 +13,8 @@ CREATE_POLICY="CREATE TABLE IF NOT EXISTS gateway_policy(id INTEGER PRIMARY KEY 
 
 CREATE_API_KEY="CREATE TABLE IF NOT EXISTS mcp_api_key(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0,hash TEXT,expires INTEGER NOT NULL DEFAULT 0)"
 KEY_DAYS=(7,30,90)
+CREATE_TOOL_SESSION='CREATE TABLE IF NOT EXISTS mca_tool_session(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL,mode TEXT NOT NULL,tools TEXT NOT NULL,expires INTEGER NOT NULL,policy_revision INTEGER NOT NULL,auth_version INTEGER NOT NULL)'
+CREATE_TOOL_JOB='CREATE TABLE IF NOT EXISTS mca_tool_job(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,args TEXT,state TEXT NOT NULL,claim TEXT,expires INTEGER NOT NULL,auth_hash TEXT NOT NULL,result TEXT)'
 
 CONFIG=Path.home()/".mca-gateway-proof.json"
 WORKER=Path(__file__).with_name("gateway_pair_worker.mjs").read_text()
@@ -199,6 +201,61 @@ def key_management(client,cfg,op="status",payload=None):
         raise Failure("INVALID_KEY_STATUS")
     return {k:data[k] for k in ("revision","active","seconds")}
 
+def tool_management(client,cfg,op="status",payload=None):
+    http,data=client.request("POST",cfg["base"]+"/device/tools/"+op,cfg["device_key"],payload or {})
+    if http==404:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
+    if http!=200 or not isinstance(data,dict):raise Failure("CLOUD_TOOLS_HTTP_"+str(http))
+    if op=="status":
+        if set(data)!={"version","marker","active","mode","seconds"} or data["version"]!=1 or data["marker"]!=MARKER or type(data["active"]) is not bool or data["mode"] not in ("","key","oauth") or type(data["seconds"]) is not int or not 0<=data["seconds"]<=300:
+            raise Failure("INVALID_CLOUD_STATUS")
+    return data
+
+def cloud_engine():
+    # Isolated Python; only the app's extracted, bundled assets may be imported.
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    import cloud_tools
+    return cloud_tools
+
+def cloud_start(client,cfg,action):
+    engine=cloud_engine()
+    session,seconds,tools=action.get("session"),action.get("seconds"),action.get("tools")
+    mode=action.get("auth")
+    if mode not in ("key","oauth"):raise Failure("INVALID_CLOUD_AUTH")
+    engine.local_arm(session,seconds,tools)
+    try:
+        result=tool_management(client,cfg,"arm",{"session":session,"seconds":seconds,"tools":tools,"mode":mode})
+        if result!={"ok":True,"session":session,"seconds":seconds}:raise Failure("CLOUD_ARM_UNVERIFIED")
+    except BaseException:
+        engine.local_stop(session)
+        raise
+    return {"ok":True}
+
+def cloud_poll(client,cfg,action):
+    session=action.get("session")
+    engine=cloud_engine()
+    lease=engine.load_lease()
+    if lease["session"]!=session:raise Failure("INVALID_CLOUD_SESSION")
+    result=tool_management(client,cfg,"poll",{"session":session})
+    if set(result)!={"job"}:raise Failure("INVALID_CLOUD_JOB_RESPONSE")
+    job=result["job"]
+    if job is None:return {"ok":True,"completed":False}
+    try:out=engine.dispatch(job,session)
+    except engine.core.ToolError:
+        # Invalid jobs never reach a local tool, and no private exception is returned.
+        raise Failure("CLOUD_JOB_REJECTED") from None
+    if engine.load_lease()["session"]!=session:raise Failure("CLOUD_LEASE_ENDED")
+    result=tool_management(client,cfg,"result",{"session":session,"id":job["id"],"claim":job["claim"],"result":out})
+    if result!={"ok":True}:raise Failure("CLOUD_RESULT_NOT_VERIFIED")
+    return {"ok":True,"completed":True,"tool_error":bool(out.get("isError"))}
+
+def cloud_stop(client,cfg,action):
+    session=action.get("session")
+    if not is_hex(session):raise Failure("INVALID_CLOUD_SESSION")
+    cloud_engine().local_stop(session)
+    result=tool_management(client,cfg,"stop",{"session":session})
+    if result!={"ok":True}:raise Failure("CLOUD_STOP_NOT_VERIFIED")
+    return {"ok":True}
+
 def rotate_api_key(client,cfg,revision,days):
     if type(revision) is not int or revision<0 or type(days) is not int or days not in KEY_DAYS: raise Failure("INVALID_KEY_SETTINGS")
     # Only its SHA-256 digest is stored remotely. Plaintext exists on the private pipe
@@ -294,6 +351,8 @@ def rotate_secret(admin,account,cfg):
         pending=dict(cfg,client_secret=secrets.token_hex(32))
         at(ROTATION_PENDING,pending)
     if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
+    query(admin,root,dbid,CREATE_TOOL_SESSION)
+    query(admin,root,dbid,CREATE_TOOL_JOB)
     query(admin,root,dbid,CREATE_API_KEY)
     query(admin,root,dbid,"INSERT OR IGNORE INTO mcp_api_key(id) VALUES(1)")
     data,kind=multipart(pending,dbid)
@@ -332,12 +391,15 @@ def install(client,account,cfg):
     try:
         management(public,cfg)
         key_management(public,cfg)
+        tool_management(public,cfg)
         return status(public,cfg)
     except Failure as exc:
-        if str(exc) not in ("DASHBOARD_UPGRADE_REQUIRED","API_KEY_UPGRADE_REQUIRED"): raise
+        if str(exc) not in ("DASHBOARD_UPGRADE_REQUIRED","API_KEY_UPGRADE_REQUIRED","CLOUD_TOOLS_UPGRADE_REQUIRED"): raise
     # Only the existing verified D1 receives the bounded additive migration.
     query(client,root,dbid,CREATE_POLICY)
     query(client,root,dbid,"INSERT OR IGNORE INTO gateway_policy(id) VALUES(1)")
+    query(client,root,dbid,CREATE_TOOL_SESSION)
+    query(client,root,dbid,CREATE_TOOL_JOB)
     query(client,root,dbid,CREATE_API_KEY)
     query(client,root,dbid,"INSERT OR IGNORE INTO mcp_api_key(id) VALUES(1)")
     if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
@@ -350,6 +412,7 @@ def install(client,account,cfg):
             if result["matches"]:
                 management(public,cfg)
                 key_management(public,cfg)
+                tool_management(public,cfg)
                 http,_=public.request("POST",cfg["base"]+"/device/pair/status",None,{"hash":digest(cfg["pair"])})
                 if http==401: return result
         except Failure: pass
@@ -362,7 +425,7 @@ def main():
     try:
         action=json.loads(sys.stdin.readline(8193))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_poll","cloud_stop"): raise Failure("INVALID_ACTION")
         TIMEOUT=action.get("timeout",20)
         if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
@@ -390,6 +453,14 @@ def main():
                 if key_state["active"] or key_state["revision"]!=revision+1: raise Failure("KEY_REVOCATION_UNVERIFIED")
             else: key_state=key_management(client,cfg)
             out={"ok":True,**local_info(cfg),**key_state}
+        elif mode=="cloud_status":
+            out={"ok":True,**tool_management(client,cfg)}
+        elif mode=="cloud_start":
+            out=cloud_start(client,cfg,action)
+        elif mode=="cloud_poll":
+            out=cloud_poll(client,cfg,action)
+        elif mode=="cloud_stop":
+            out=cloud_stop(client,cfg,action)
         elif mode=="probe":
             out={"ok":True,"acknowledged":probe_once(client,cfg)}
         elif mode in ("inspect","settings","revoke"):
@@ -413,7 +484,7 @@ def main():
             cfg,state=check(client,cfg,mode)
             out={"ok":True,"state":state["state"],"seconds":state["seconds"],**local_info(cfg),"client_secret":cfg["client_secret"],"pair":cfg["pair"] if state["state"]=="available" else ""}
     except Failure as exc: out={"ok":False,"error":str(exc)}
-    except (OSError,ValueError,KeyError,TypeError,AttributeError): out={"ok":False,"error":"LOCAL_OR_NETWORK_ERROR"}
+    except Exception: out={"ok":False,"error":"LOCAL_OR_NETWORK_ERROR"}
     finally:
         if fd is not None: os.close(fd)
     # A private pipe only. Diagnostic output excludes all credentials.

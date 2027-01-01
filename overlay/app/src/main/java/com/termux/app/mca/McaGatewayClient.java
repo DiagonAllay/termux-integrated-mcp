@@ -19,7 +19,7 @@ final class McaGatewayClient {
         File python=new File(prefix,"bin/python");
         if(!python.isFile())return error("PYTHON_REQUIRED");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
-        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs"}){
+        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs","cloud_tools.py","mca.py","mca_full.py"}){
             File dest=new File(dir,name);ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             try(InputStream in=c.getAssets().open("mca/"+name)){
                 byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)bytes.write(b,0,n);
@@ -36,7 +36,7 @@ final class McaGatewayClient {
         pb.redirectError(new File("/dev/null"));
         Map<String,String> env=pb.environment();
         env.put("HOME",home.getPath());env.put("PREFIX",prefix.getPath());env.put("PATH",new File(prefix,"bin").getPath()+":/system/bin");env.put("TMPDIR",new File(prefix,"tmp").getPath());
-        env.remove("PYTHONHOME");env.remove("PYTHONPATH");env.remove("PYTHONSTARTUP");
+        env.remove("MCA_STATE_DIR");env.remove("PYTHONHOME");env.remove("PYTHONPATH");env.remove("PYTHONSTARTUP");
         File preload=new File(prefix,"lib/libtermux-exec.so");if(preload.isFile())env.put("LD_PRELOAD",preload.getPath());
         java.lang.Process proc=pb.start();
         try{

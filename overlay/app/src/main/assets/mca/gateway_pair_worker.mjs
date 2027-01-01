@@ -1,8 +1,8 @@
-// Single-owner, proof-only MCP gateway. No Android tools or user data are exposed.
+// Single-owner MCP relay. Extended tools require a separate explicit local lease.
 const MARKER="MCA-GATEWAY-PROOF-V1", SCOPE="mca.probe", CLIENT="mca-owner";
 const REDIRECT="https://chatgpt.com/connector_platform_oauth_redirect";
 const PROTOCOLS=["2025-11-25","2025-06-18","2025-03-26","2024-11-05"];
-const MAX=16384;
+const MAX=16384, MAX_TOOL=131072;
 const encoder=new TextEncoder();
 const now=()=>Math.floor(Date.now()/1000);
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
@@ -26,10 +26,10 @@ function args(p){
   for (const [k,v] of p){if(Object.hasOwn(out,k)||k.length>64||v.length>2048)throw Error("form");out[k]=v;}
   return out;
 }
-async function read(request){
+async function read(request,limit=MAX){
   if(!request.body)throw Error("body");
   const reader=request.body.getReader();let n=0;const chunks=[];
-  try{for(;;){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>MAX){await reader.cancel();throw Error("size");}chunks.push(value);}}
+  try{for(;;){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>limit){await reader.cancel();throw Error("size");}chunks.push(value);}}
   finally{reader.releaseLock();}
   const all=new Uint8Array(n);let off=0;for(const c of chunks){all.set(c,off);off+=c.length;}
   return new TextDecoder("utf-8",{fatal:true}).decode(all);
@@ -38,9 +38,9 @@ async function form(req){
   if(!(req.headers.get("Content-Type")||"").toLowerCase().startsWith("application/x-www-form-urlencoded"))throw Error("form");
   return args(new URLSearchParams(await read(req)));
 }
-async function json(req){
+async function json(req,limit=MAX){
   if(!(req.headers.get("Content-Type")||"").toLowerCase().startsWith("application/json"))throw Error("json");
-  const x=JSON.parse(await read(req));if(!x||typeof x!=="object"||Array.isArray(x))throw Error("json");return x;
+  const x=JSON.parse(await read(req,limit));if(!x||typeof x!=="object"||Array.isArray(x))throw Error("json");return x;
 }
 const row=(db,sql,...params)=>db.prepare(sql).bind(...params).first();
 const run=(db,sql,...params)=>db.prepare(sql).bind(...params).run();
@@ -171,7 +171,7 @@ async function oauth(req,u,env){
     const added=await row(db,"INSERT INTO oauth_requests SELECT ?,?,?,? WHERE (SELECT count(*) FROM oauth_requests)<32 AND EXISTS (SELECT 1 FROM gateway_policy WHERE id=1 AND generation=?) RETURNING id",id,p.state,p.code_challenge,t+300,v.generation);
     if(!added)return response({error:"temporarily_unavailable"},503);
     await trace(env,"authorize_ok");
-    return new Response("<!doctype html><meta name='viewport' content='width=device-width'><title>Termux MCP proof</title><style>body{font:18px system-ui;max-width:32rem;margin:3rem auto;padding:1rem}input,button{font:inherit;padding:.6rem;margin:.5rem 0;width:100%;box-sizing:border-box}</style><h1>Pair your Termux connection</h1><p>One harmless ping only. No files, commands or mobile data are shared.</p><form method='post' action='/authorize'><input type='hidden' name='request' value='"+id+"'><label>Private pairing code<input name='pair' type='password' required autocomplete='off'></label><button>Authorize test connection</button></form>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'","X-Content-Type-Options":"nosniff"}});
+    return new Response("<!doctype html><meta name='viewport' content='width=device-width'><title>Termux MCP proof</title><style>body{font:18px system-ui;max-width:32rem;margin:3rem auto;padding:1rem}input,button{font:inherit;padding:.6rem;margin:.5rem 0;width:100%;box-sizing:border-box}</style><h1>Pair your Termux connection</h1><p>Default: harmless ping only. Additional scoped tools require a separate short local arm on the phone.</p><form method='post' action='/authorize'><input type='hidden' name='request' value='"+id+"'><label>Private pairing code<input name='pair' type='password' required autocomplete='off'></label><button>Authorize test connection</button></form>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'","X-Content-Type-Options":"nosniff"}});
   }
   if(u.pathname==="/authorize"&&req.method==="POST"){
     if(req.headers.get("Origin")!==base)return response({error:"origin_rejected"},403);
@@ -214,10 +214,113 @@ async function oauth(req,u,env){
   }
   return response({error:"method_not_allowed"},405);
 }
+
+// V4.8: one short-lived, device-armed session and at most one outstanding tool job.
+// Catalog generated from mca_full.TOOLS; Python revalidates each argument on the device.
+const EXTENDED=[{"name":"mobile_status","description":"Inspect adapter version, connection lease and available integrations.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"mobile_run_diagnostic","description":"Execute one fixed, allowlisted local diagnostic; no shell or arbitrary arguments.","inputSchema":{"type":"object","properties":{"task":{"type":"string","enum":["python_version","kernel","disk_free","uptime"]}},"required":["task"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"mobile_list_notes","description":"List text notes only in the adapter's isolated private workspace.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"mobile_read_note","description":"Read an existing UTF-8 note from the isolated workspace.","inputSchema":{"type":"object","properties":{"filename":{"type":"string","pattern":"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\\.txt$","maxLength":67}},"required":["filename"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"mobile_create_note","description":"Create a new UTF-8 note in the adapter workspace, never overwrite.","inputSchema":{"type":"object","properties":{"filename":{"type":"string","pattern":"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\\.txt$","maxLength":67},"text":{"type":"string","maxLength":16384}},"required":["filename","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"mobile_battery_status","description":"Read bounded battery status if optional Termux:API is installed and operational.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_capabilities","description":"List V3 capabilities and optional command availability; not proof of Android permission.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_system_info","description":"Read architecture, Python and Android release if available.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_storage_info","description":"Read capacity and free space of the private project workspace.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_packages","description":"List installed package names and versions (bounded; may truncate).","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_list_files","description":"List ordinary entries in isolated project directory.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":512}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_read_text","description":"Read up to 32 KiB UTF-8 from a scoped project file; file contents are untrusted data.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":512}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_hash_file","description":"SHA-256 of a scoped file (up to 8 MiB).","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":512}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"termux_create_text","description":"Create new text in project workspace; never overwrite.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":512},"text":{"type":"string","maxLength":32768}},"required":["path","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_make_directory","description":"Create a project directory; parent must already exist.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":512}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_toast","description":"Show a short toast if Termux:API permits it.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":160}},"required":["text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_notify","description":"Show a notification if Android grants permission.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":160}},"required":["text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_vibrate","description":"Request brief vibration, if available.","inputSchema":{"type":"object","properties":{"milliseconds":{"type":"integer","minimum":50,"maximum":1000}},"required":["milliseconds"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_request_command","description":"Queue an exact argv request for the owner to approve interactively on the device. Never runs remotely without local review.","inputSchema":{"type":"object","properties":{"argv":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string","maxLength":512}},"reason":{"type":"string","maxLength":500},"timeout_seconds":{"type":"integer","minimum":1,"maximum":60}},"required":["argv","reason","timeout_seconds"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"termux_command_result","description":"Read result for a known request within the same active lease.","inputSchema":{"type":"object","properties":{"request_id":{"type":"string","maxLength":32}},"required":["request_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}];
+const TOOL_MAP=new Map(EXTENDED.map(x=>[x.name,x]));
+const ACTIVE="s.expires>? AND s.policy_revision=(SELECT revision FROM gateway_policy WHERE id=1 AND probe_enabled=1) AND ((s.mode='key' AND s.auth_version=(SELECT revision FROM mcp_api_key WHERE id=1 AND hash IS NOT NULL AND expires>?)) OR (s.mode='oauth' AND s.auth_version=(SELECT generation FROM gateway_policy WHERE id=1)))";
+const AUTH="((s.mode='key' AND EXISTS(SELECT 1 FROM mcp_api_key WHERE id=1 AND hash=j.auth_hash AND expires>?)) OR (s.mode='oauth' AND EXISTS(SELECT 1 FROM oauth_tokens WHERE hash=j.auth_hash AND kind='access' AND expires>?)))";
+function validArg(v,p){
+  if(p.type==="string")return typeof v==="string"&&v.length<=(p.maxLength??32768)&&(!p.enum||p.enum.includes(v))&&(!p.pattern||new RegExp(p.pattern).test(v));
+  if(p.type==="integer")return Number.isSafeInteger(v)&&v>=p.minimum&&v<=p.maximum;
+  if(p.type==="array")return Array.isArray(v)&&v.length>=p.minItems&&v.length<=p.maxItems&&v.every(x=>validArg(x,p.items));
+  return false;
+}
+function validTool(name,a){
+  const spec=TOOL_MAP.get(name)?.inputSchema;
+  return !!spec&&a&&typeof a==="object"&&!Array.isArray(a)&&Object.keys(a).every(k=>Object.hasOwn(spec.properties,k)&&validArg(a[k],spec.properties[k]))&&spec.required.every(k=>Object.hasOwn(a,k));
+}
+// Encrypt transient job payloads in D1, including provider backups. The Worker
+// must still see plaintext to validate MCP messages; this is not E2E encryption.
+async function relayKey(env){
+  return crypto.subtle.importKey("raw",await digest("mca-v48-relay:"+env.DEVICE_KEY),{name:"AES-GCM"},false,["encrypt","decrypt"]);
+}
+function binary64(bytes){
+  let text="";for(let i=0;i<bytes.length;i+=4096)text+=String.fromCharCode(...bytes.subarray(i,i+4096));return btoa(text);
+}
+async function seal(env,id,session,kind,value){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:encoder.encode(id+":"+session+":"+kind)},await relayKey(env),encoder.encode(value));
+  return binary64(iv)+"."+binary64(new Uint8Array(ct));
+}
+async function unseal(env,id,session,kind,value){
+  const [iv,ct]=value.split(".").map(x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0)));
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:encoder.encode(id+":"+session+":"+kind)},await relayKey(env),ct);
+  return new TextDecoder("utf-8",{fatal:true}).decode(pt);
+}
+const activeSession=async(db,mode)=>await row(db,"SELECT s.id,s.tools,s.expires FROM mca_tool_session s WHERE s.slot=1 AND s.mode=? AND "+ACTIVE,mode,now(),now());
+async function toolStatus(db){
+  // Reads also prove that both additive tables exist.
+  await row(db,"SELECT slot FROM mca_tool_job WHERE slot=1");
+  const session=await row(db,"SELECT s.mode,s.expires FROM mca_tool_session s WHERE s.slot=1 AND "+ACTIVE,now(),now());
+  return response({version:1,marker:MARKER,active:!!session,mode:session?.mode??"",seconds:session?Math.max(0,session.expires-now()):0});
+}
+async function manageTools(p,db,u,env){
+  const t=now(),path=u.pathname;
+  if(path==="/device/tools/status"&&Object.keys(p).length===0)return await toolStatus(db);
+  if(!validHex(p.session))return response({error:"invalid_session"},400);
+  if(path==="/device/tools/arm"){
+    if(Object.keys(p).length!==4||!["key","oauth"].includes(p.mode)||![60,180,300].includes(p.seconds)||!Array.isArray(p.tools)||p.tools.length<1||p.tools.length>EXTENDED.length||new Set(p.tools).size!==p.tools.length||!p.tools.every(x=>TOOL_MAP.has(x)))return response({error:"invalid_arm"},400);
+    // Never overwrite an active session. No remote MCP credential can reach this route.
+    const prior=await row(db,"SELECT s.id FROM mca_tool_session s WHERE s.slot=1 AND "+ACTIVE,t,t);
+    if(prior)return response({error:"already_armed"},409);
+    const armed=await row(db,"INSERT INTO mca_tool_session(slot,id,mode,tools,expires,policy_revision,auth_version) SELECT 1,?,?,?,?,revision,CASE WHEN ?='key' THEN (SELECT revision FROM mcp_api_key WHERE id=1 AND hash IS NOT NULL AND expires>?) ELSE generation END FROM gateway_policy WHERE id=1 AND probe_enabled=1 AND (?='oauth' OR EXISTS(SELECT 1 FROM mcp_api_key WHERE id=1 AND hash IS NOT NULL AND expires>?)) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,mode=excluded.mode,tools=excluded.tools,expires=excluded.expires,policy_revision=excluded.policy_revision,auth_version=excluded.auth_version WHERE mca_tool_session.expires<=? OR mca_tool_session.policy_revision!=excluded.policy_revision OR (mca_tool_session.mode='key' AND mca_tool_session.auth_version!=(SELECT revision FROM mcp_api_key WHERE id=1)) RETURNING id",p.session,p.mode,JSON.stringify(p.tools),t+p.seconds,p.mode,t,p.mode,t,t);
+    if(!armed)return response({error:"arm_not_available"},409);
+    await run(db,"DELETE FROM mca_tool_job WHERE session!=? OR expires<=?",p.session,t);
+    return response({ok:true,session:p.session,seconds:p.seconds});
+  }
+  if(path==="/device/tools/stop"&&Object.keys(p).length===1){
+    await db.batch([db.prepare("DELETE FROM mca_tool_job WHERE session=?").bind(p.session),db.prepare("DELETE FROM mca_tool_session WHERE id=?").bind(p.session)]);
+    return response({ok:true});
+  }
+  const s=await row(db,"SELECT s.id,s.tools,s.mode FROM mca_tool_session s WHERE s.slot=1 AND s.id=? AND "+ACTIVE,p.session,t,t);
+  if(!s)return response({error:"disarmed"},409);
+  if(path==="/device/tools/poll"&&Object.keys(p).length===1){
+    await run(db,"DELETE FROM mca_tool_job WHERE expires<=?",t);
+    const claim=random();
+    // The atomic claim requires the actual requesting credential still be valid.
+    const item=await row(db,"UPDATE mca_tool_job AS j SET state='claimed',claim=? WHERE slot=1 AND session=? AND state='queued' AND expires>? AND EXISTS(SELECT 1 FROM mca_tool_session s WHERE s.id=j.session AND "+ACTIVE+" AND "+AUTH+") RETURNING id,name,args,claim,session,expires",claim,p.session,t,t,t,t,t);
+    if(!item)return response({job:null});
+    return response({job:{...item,args:JSON.parse(await unseal(env,item.id,item.session,"args:"+item.name,item.args))}});
+  }
+  if(path==="/device/tools/result"&&Object.keys(p).length===4&&validHex(p.id)&&validHex(p.claim)&&p.result&&typeof p.result==="object"&&typeof p.result.isError==="boolean"&&Array.isArray(p.result.content)&&p.result.content.length===1&&p.result.content[0]?.type==="text"&&typeof p.result.content[0]?.text==="string"){
+    const v=JSON.stringify({isError:p.result.isError,content:[{type:"text",text:p.result.content[0].text}]});
+    if(encoder.encode(v).length>110000)return response({error:"result_too_large"},400);
+    const sealed=await seal(env,p.id,p.session,"result",v);
+    const done=await row(db,"UPDATE mca_tool_job AS j SET state='done',args=NULL,result=? WHERE slot=1 AND id=? AND session=? AND claim=? AND state='claimed' AND expires>? AND EXISTS(SELECT 1 FROM mca_tool_session s WHERE s.id=j.session AND "+ACTIVE+" AND "+AUTH+") RETURNING id",sealed,p.id,p.session,p.claim,t,t,t,t,t);
+    return done?response({ok:true}):response({error:"stale_claim"},409);
+  }
+  return response({error:"invalid_request"},400);
+}
+async function extendedCall(req,env,id,p,keyMode,keyHash){
+  const db=env.DB,mode=keyMode?"key":"oauth",t=now(),job=random();
+  if(!validTool(p.name,p.arguments??{}))return rpcError(id,-32602,"Unknown tool or invalid arguments");
+  const s=await activeSession(db,mode);
+  if(!s||!JSON.parse(s.tools).includes(p.name))return toolError(id,"Tool disarmed or not permitted. Arm the matching authentication mode on the phone.");
+  const authHash=keyMode?keyHash:await hash(bearer(req));
+  const predicate=keyMode?"EXISTS(SELECT 1 FROM mcp_api_key WHERE id=1 AND hash=? AND expires>?)":"EXISTS(SELECT 1 FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?)";
+  await run(db,"DELETE FROM mca_tool_job WHERE expires<=?",t);
+  const sealed=await seal(env,job,s.id,"args:"+p.name,JSON.stringify(p.arguments??{}));
+  const added=await row(db,"INSERT OR IGNORE INTO mca_tool_job(slot,id,session,name,args,state,expires,auth_hash) SELECT 1,?,?,?,?, 'queued',?,? WHERE EXISTS(SELECT 1 FROM mca_tool_session s WHERE s.id=? AND "+ACTIVE+") AND "+predicate+" RETURNING id",job,s.id,p.name,sealed,Math.min(t+22,s.expires),authHash,s.id,t,t,authHash,t);
+  if(!added)return toolError(id,"Busy, revoked or disarmed. No new job accepted.");
+  try{
+    for(let i=0;i<18;i++){
+      const n=now();
+      const r=await row(db,"SELECT j.state,j.result FROM mca_tool_job j JOIN mca_tool_session s ON s.id=j.session WHERE j.id=? AND j.expires>? AND "+ACTIVE+" AND "+AUTH,job,n,n,n,n,n);
+      if(r?.state==="done")return rpc(id,JSON.parse(await unseal(env,job,s.id,"result",r.result)));
+      if(!r)break;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    return toolError(id,"No confirmed tool result. A claimed action might have occurred; inspect the phone before retrying.");
+  }finally{await run(db,"DELETE FROM mca_tool_job WHERE id=?",job);}
+}
+
 async function device(req,u,env){
   if(req.method!=="POST")return response({error:"method_not_allowed"},405);
   if(!await equal(bearer(req),env.DEVICE_KEY))return response({error:"unauthorized"},401);
-  const p=await json(req),db=env.DB,t=now();
+  const p=await json(req,u.pathname==="/device/tools/result"?MAX_TOOL:MAX),db=env.DB,t=now();
+  if(u.pathname.startsWith("/device/tools/"))return await manageTools(p,db,u,env);
   if(u.pathname.startsWith("/device/keys/"))return await manageAPIKey(p,db,u);
   if(u.pathname.startsWith("/device/manage/"))return await manage(req,p,db,t,u);
   // Device-only pairing management. No OAuth token or public request can renew.
@@ -269,16 +372,23 @@ async function mcp(req,env,keyMode=false){
     if(!keyHash)return response({error:"unauthorized"},401,{"WWW-Authenticate":"Bearer"});
   }else if(!await authorized(req,env))return challenge(env.BASE);
   if(req.method!=="POST")return response(null,405,{Allow:"POST"});
-  const msg=await json(req);const id=msg.id;
+  const msg=await json(req,MAX_TOOL);const id=msg.id;
   if(msg.jsonrpc!=="2.0"||typeof msg.method!=="string"||("id" in msg&&!(typeof id==="string"||Number.isInteger(id))))return rpcError(null,-32600,"Invalid request");
   const p=msg.params??{};
   if(!p||typeof p!=="object"||Array.isArray(p))return rpcError(id??null,-32602,"Invalid params");
   if(!("id" in msg))return response(null,202);
-  if(msg.method==="initialize"){await trace(env,"mcp_initialize");return rpc(id,{protocolVersion:PROTOCOLS.includes(p.protocolVersion)?p.protocolVersion:PROTOCOLS[0],capabilities:{tools:{listChanged:false}},serverInfo:{name:"Termux MCA gateway proof",version:"0.1.0"}});}
+  if(msg.method==="initialize"){await trace(env,"mcp_initialize");return rpc(id,{protocolVersion:PROTOCOLS.includes(p.protocolVersion)?p.protocolVersion:PROTOCOLS[0],capabilities:{tools:{listChanged:false}},serverInfo:{name:"Termux MCA gateway",version:"0.4.8"}});}
   if(msg.method==="ping")return rpc(id,{});
-  if(msg.method==="tools/list"){await trace(env,"mcp_tools_list");return rpc(id,{tools:(await policy(env.DB)).probe_enabled?[TOOL]:[]});}
+  if(msg.method==="tools/list"){
+    await trace(env,"mcp_tools_list");
+    if(!(await policy(env.DB)).probe_enabled)return rpc(id,{tools:[]});
+    const session=await activeSession(env.DB,keyMode?"key":"oauth");
+    const allowed=session?JSON.parse(session.tools):[];
+    return rpc(id,{tools:[TOOL,...EXTENDED.filter(x=>allowed.includes(x.name))]});
+  }
   if(msg.method!=="tools/call")return rpcError(id,-32601,"Method not found");
-  if(p.name!==TOOL.name||Object.keys(p.arguments??{}).length)return rpcError(id,-32602,"Only the harmless mobile_ping proof is enabled");
+  if(p.name!==TOOL.name)return await extendedCall(req,env,id,p,keyMode,keyHash);
+  if(!p.arguments&&p.arguments!==undefined || (p.arguments!==undefined&&(typeof p.arguments!=="object"||Array.isArray(p.arguments)))||Object.keys(p.arguments??{}).length)return rpcError(id,-32602,"Invalid mobile_ping arguments");
   const db=env.DB,t=now(),job=random(),nonce=random();
   if(!(await policy(db)).probe_enabled)return toolError(id,"Phone probe disabled by owner.");
   await run(db,"DELETE FROM probe_job WHERE expires<=?",t);

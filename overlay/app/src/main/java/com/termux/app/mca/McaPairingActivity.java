@@ -54,7 +54,7 @@ public final class McaPairingActivity extends Activity {
         int p=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(p,p,p,p);scroll.addView(body);setContentView(scroll);
         label("Cloud gateway pairing",24);
-        label("Existing Worker + D1 · mobile_ping proof only",15);
+        label("Existing Worker + D1 · ping by default, tools only while locally armed",15);
         status=label("Checking private gateway…",18);
         endpoint=label("MCP URL not verified",14);
         copyUrl=button("Copy MCP URL",()->copy("mcp_url"));
@@ -126,7 +126,7 @@ public final class McaPairingActivity extends Activity {
         token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         fields.addView(account);fields.addView(token);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Enable on existing gateway")
-            .setMessage("Updates only the existing isolated proof Worker. No new database, paid plan or device tools. Do not share the token.")
+            .setMessage("Updates the existing Worker and adds the bounded V4.8 relay tables to the existing D1. No new database or paid plan. Tools remain disarmed until enabled locally. Do not share the token.")
             .setView(fields).setPositiveButton("Verify & upgrade",(x,w)->{
                 try{
                     JSONObject input=new JSONObject().put("account",account.getText().toString().trim()).put("token",token.getText().toString().trim());

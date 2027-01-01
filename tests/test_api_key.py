@@ -78,7 +78,7 @@ class Tests(unittest.TestCase):
             def key_state(*args,**kwargs):
                 if not admin.upgraded:raise g.Failure("API_KEY_UPGRADE_REQUIRED")
                 return {"revision":0,"active":False,"seconds":0}
-            with patch.multiple(g,CONFIG=config,PENDING=Path(d)/"pair",REPAIR_PENDING=Path(d)/"repair",ROTATION_PENDING=Path(d)/"rotate"),patch.object(g,"Client",return_value=Public()),patch.object(g,"check_identity"),patch.object(g,"status",return_value={"matches":True}),patch.object(g,"management",return_value={}),patch.object(g,"key_management",side_effect=key_state):
+            with patch.multiple(g,CONFIG=config,PENDING=Path(d)/"pair",REPAIR_PENDING=Path(d)/"repair",ROTATION_PENDING=Path(d)/"rotate"),patch.object(g,"Client",return_value=Public()),patch.object(g,"check_identity"),patch.object(g,"status",return_value={"matches":True}),patch.object(g,"management",return_value={}),patch.object(g,"key_management",side_effect=key_state),patch.object(g,"tool_management",return_value={}):
                 g.save_config(self.cfg)
                 self.assertEqual(g.install(admin,"0"*32,self.cfg),{"matches":True})
                 before=len(admin.calls)

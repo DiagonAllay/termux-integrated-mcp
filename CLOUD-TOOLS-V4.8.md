@@ -1,0 +1,24 @@
+# Termux MCA V4.8 — scoped cloud tool relay
+
+V4.7's real ChatGPT API-key phone round trip succeeded. V4.8 adds all 20 non-ping tools from the existing V3 registry to that same relay, preserving the fixed cloud `mobile_ping` and the separate temporary tunnel. No OpenAI API, tunnel, new Worker, new D1 or paid plan is needed.
+
+## Upgrade and test
+
+1. Back up important Termux files. Install signed ARM64 V4.8 over V4.7 (com.termux, version code 1011, same owner signing certificate); never uninstall for a signature mismatch.
+2. Open MCP > Cloudflare tools > Check cloud tool support. If not upgraded, stop the phone proof listener and temporary tunnel. Use Upgrade existing gateway > Enable / upgrade existing gateway, the existing account ID, and a fresh scoped Cloudflare token (Workers Scripts Edit and D1 Edit). The upgrade verifies existing resource identity, then creates only two new tables and updates the existing Worker. It preserves all prior records, API key, pairing, OAuth settings and endpoint URLs. Revoke the temporary CF token after verification. Do not enter it into ChatGPT.
+3. Verify gateway status. Leave your existing ChatGPT API-key connection intact. Use the Cloudflare tools dashboard. For a low-risk first trial select read-only tools in Tools & permissions. Arm API key tools for 1, 3 or 5 minutes. The proof listener must be stopped first; cloud mode also handles the original ping. Keep the notification visible. Never publish this personal device connection to other users.
+4. Refresh tool discovery in ChatGPT while armed (if client caches the list, use the custom MCP configuration's refresh/reconnect workflow). Confirm the correct API-key plugin in the intended workspace. Use `mobile_ping`, `termux_capabilities`, then `termux_system_info` with permission. Verify the phone result counter after each. For a bounded write trial, enable write tools locally, re-arm, create a uniquely named test file in the scoped projects workspace, and read/hash it. Do not retry a timed-out write without checking.
+5. Stop & disarm. Subsequent extended calls must fail. Ping-only mode can be started independently again. OAuth remains supported on /mcp; if using OAuth rotate previously exposed credentials and reconnect securely first. Arm OAuth tools only when you explicitly intend to grant access to that authentication mode.
+
+## Scope / security
+
+- Only a foreground device-side confirmed lease can arm cloud tools. Selected authentication mode and frozen local allowlist, existing read-only switch, 1/3/5 minute duration. No cloud arm on boot, no automatic re-arm on reconnect, no remote arming, no simultaneous tunnel arm. Local lease and command queue are separate from the tunnel; scoped notes/projects are shared, not replaced.
+- Server enforces current credential and policy revision at enqueue, claim and result; key rotation/revocation, OAuth revocation, policy changes, expiry and stop invalidate the affected access. Already-claimed work may have executed before a stop or revocation; inspect before retrying. A local owner-approved program has ordinary Termux permissions and is not a sandbox.
+- One outstanding extended job, atomic claim without retry, short expiry and deletion after return. Job arguments and results encrypted with AES-GCM in D1 (key derived from existing server/device secret, distinct random IV and job-bound associated data); Worker sees plaintext to handle requests, not end-to-end encryption. Do not share secrets through tool arguments or results. Cloudflare backups/metadata may remain; no guarantee of immediate physical erasure.
+- Python validates against the original local schema and scoped path rules. Existing fixed diagnostics/optional Android API calls remain bounded. No new root, ADB or Accessibility permissions, arbitrary Android UI control or unrestricted file access. Termux:API requires its original external permissions/companion and may not work on all installations.
+- Terminal execution is never automatic. `termux_request_command` creates a pending request, `termux_command_result` retrieves its result under the same active cloud lease. Run the exact CLI shown in the dashboard (cloud_tools.py pending, approve ID, reject ID). Local approval requires interactive TTY, exact ID and explicit approval phrase.
+- Existing Cloudflare Free quotas still apply. Polling is bounded by the local lease, with normal proof mode unchanged. No paid plan is enabled; usage limits may interrupt service. Keep the phone connected, permission notification enabled, and Android battery management in mind.
+
+## Test evidence
+
+Host tests exercise worker OAuth, API-key and SQL relay against SQLite using the same Worker code, local registry/dispatch, scoped files, denied/queued commands, expiry, wrong claim, revocation and storage ciphertext. Physical Android/ChatGPT tests require owner upgrade, arming and real calls; neither source tests nor a signed APK prove that live gate.
