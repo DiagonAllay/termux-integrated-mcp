@@ -98,6 +98,27 @@ class Dashboard(unittest.TestCase):
         import re
         names=set(re.findall(r'"([a-z]+_[a-z_]+)"',re.search(r'TOOLS=\{(.*?)\};',prefs).group(1)))
         self.assertEqual(names,{x["name"] for x in remote_mcp.mca.TOOLS})
+    def test_test_view_is_bounded_and_local(self):
+        root=Path(__file__).resolve().parents[1]
+        java=root/"overlay/app/src/main/java/com/termux/app/mca"
+        view=(java/"McaTestCredentialsActivity.java").read_text()
+        manifest=(root/"apply-overlay.py").read_text()
+        self.assertIn('McaTestCredentialsActivity" android:exported="false"',manifest)
+        self.assertIn("MAX_REVEAL_MS=60000",view)
+        self.assertIn('put("mode","status")',view)
+        self.assertIn('if(!resumed||isFinishing()||isDestroyed())return',view)
+        self.assertIn("remaining-1000",view)
+        self.assertIn("onPause(){resumed=false;sealAndClose()",view)
+        self.assertIn('details.setText("")',view)
+        self.assertIn('t.setSaveEnabled(false)',view)
+        self.assertEqual(view.count("clearFlags(WindowManager.LayoutParams.FLAG_SECURE)"),1)
+        self.assertNotIn('optString("device_key")',view)
+        self.assertNotIn('optString("token")',view)
+        self.assertNotIn('putExtra',view)
+        self.assertNotIn('ClipboardManager',view)
+        for name in ("McaPairingActivity.java","McaDashboardActivity.java"):
+            secure=(java/name).read_text()
+            self.assertNotIn("clearFlags(WindowManager.LayoutParams.FLAG_SECURE)",secure)
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])

@@ -92,7 +92,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.6");note("Local management · cloud proof and temporary tunnel remain separate");
+                title("Termux MCA · V4.6.1");note("Local management · cloud proof and temporary tunnel remain separate");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
@@ -245,7 +245,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.6\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.6.1\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);

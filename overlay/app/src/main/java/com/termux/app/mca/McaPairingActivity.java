@@ -74,6 +74,7 @@ public final class McaPairingActivity extends Activity {
         refresh=button("Check gateway status",()->request(automatic.isChecked()?"auto":"status",null));
         setup=button("Enable / upgrade existing gateway",this::showSetup);
         label("If not enabled yet, enter your Cloudflare account ID and existing API token once. The token is used only for the existing proof Worker upgrade, then discarded.",14);
+        button("Temporary connection-test credentials",()->startActivity(new Intent(this,McaTestCredentialsActivity.class)));
         button("Back to MCP controls",this::finish);
         render();
     }
