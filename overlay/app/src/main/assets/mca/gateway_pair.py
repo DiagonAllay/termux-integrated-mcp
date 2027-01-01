@@ -11,6 +11,9 @@ TIMEOUT=20
 LIMITS={"pair_seconds":(900,1800,3600,7200),"access_seconds":(300,900,1800),"refresh_seconds":(3600,21600,43200,86400),"code_seconds":(90,180,300),"probe_enabled":(0,1)}
 CREATE_POLICY="CREATE TABLE IF NOT EXISTS gateway_policy(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,pair_seconds INTEGER NOT NULL DEFAULT 7200,access_seconds INTEGER NOT NULL DEFAULT 1800,refresh_seconds INTEGER NOT NULL DEFAULT 86400,code_seconds INTEGER NOT NULL DEFAULT 300,probe_enabled INTEGER NOT NULL DEFAULT 1,last_renew INTEGER NOT NULL DEFAULT 0)"
 
+CREATE_API_KEY="CREATE TABLE IF NOT EXISTS mcp_api_key(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0,hash TEXT,expires INTEGER NOT NULL DEFAULT 0)"
+KEY_DAYS=(7,30,90)
+
 CONFIG=Path.home()/".mca-gateway-proof.json"
 WORKER=Path(__file__).with_name("gateway_pair_worker.mjs").read_text()
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -186,6 +189,31 @@ def management(client,cfg,op="status",payload=None):
         raise Failure("INVALID_GATEWAY_EVENTS")
     return {"settings":data["settings"],"counts":counts,"events":events}
 
+def key_management(client,cfg,op="status",payload=None):
+    http,data=client.request("POST",cfg["base"]+"/device/keys/"+op,cfg["device_key"],payload or {})
+    if http==404: raise Failure("API_KEY_UPGRADE_REQUIRED")
+    if http==409: raise Failure("STALE_KEY_SETTINGS")
+    if http!=200 or not isinstance(data,dict) or set(data)!={"version","marker","revision","active","seconds"} or data.get("version")!=1 or data.get("marker")!=MARKER:
+        raise Failure("KEY_ENDPOINT_HTTP_"+str(http))
+    if type(data["revision"]) is not int or data["revision"]<0 or type(data["active"]) is not bool or type(data["seconds"]) is not int or not 0<=data["seconds"]<=90*86400 or data["active"]!=(data["seconds"]>0):
+        raise Failure("INVALID_KEY_STATUS")
+    return {k:data[k] for k in ("revision","active","seconds")}
+
+def rotate_api_key(client,cfg,revision,days):
+    if type(revision) is not int or revision<0 or type(days) is not int or days not in KEY_DAYS: raise Failure("INVALID_KEY_SETTINGS")
+    # Only its SHA-256 digest is stored remotely. Plaintext exists on the private pipe
+    # and protected copy dialog, never in the profile, preferences or diagnostics.
+    key="mca_"+secrets.token_hex(32)
+    state=key_management(client,cfg,"rotate",{"revision":revision,"days":days,"hash":digest(key)})
+    if not state["active"] or state["revision"]!=revision+1: raise Failure("KEY_ROTATION_UNVERIFIED")
+    http,body=client.request("POST",cfg["base"]+"/mcp-key",key,{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})
+    if http!=200 or not isinstance(body,dict) or body.get("id")!=1 or not isinstance(body.get("result"),dict) or not isinstance(body["result"].get("tools"),list):
+        raise Failure("KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN")
+    tools=body["result"]["tools"]
+    if body.get("jsonrpc")!="2.0" or any(not isinstance(x,dict) for x in tools) or [x.get("name") for x in tools] not in ([],["mobile_ping"]):
+        raise Failure("KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN")
+    return {**state,"api_key":key}
+
 def check_identity(public,cfg):
     http,body=public.request("GET",cfg["base"]+"/health")
     if http!=200 or body!={"ok":True,"marker":MARKER}: raise Failure("PROOF_HEALTH_NOT_VERIFIED")
@@ -215,7 +243,7 @@ def import_profile(client,new):
 
 def local_info(cfg):
     name=urlsplit(cfg["base"]).hostname.split(".")[0]
-    return {"mcp_url":cfg["base"]+"/mcp","base":cfg["base"],"worker":name,"database":name,
+    return {"mcp_url":cfg["base"]+"/mcp","api_key_url":cfg["base"]+"/mcp-key","base":cfg["base"],"worker":name,"database":name,
             "client_id":"mca-owner","scope":"mca.probe","authorize":cfg["base"]+"/authorize","token_url":cfg["base"]+"/token","callback":"https://chatgpt.com/connector_platform_oauth_redirect"}
 
 def probe_once(client,cfg):
@@ -266,6 +294,8 @@ def rotate_secret(admin,account,cfg):
         pending=dict(cfg,client_secret=secrets.token_hex(32))
         at(ROTATION_PENDING,pending)
     if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
+    query(admin,root,dbid,CREATE_API_KEY)
+    query(admin,root,dbid,"INSERT OR IGNORE INTO mcp_api_key(id) VALUES(1)")
     data,kind=multipart(pending,dbid)
     admin.api("PUT",root+"/workers/scripts/"+name,data,kind)
     for i in range(5):
@@ -301,12 +331,15 @@ def install(client,account,cfg):
         if str(exc)!="GATEWAY_UPGRADE_REQUIRED": raise
     try:
         management(public,cfg)
+        key_management(public,cfg)
         return status(public,cfg)
     except Failure as exc:
-        if str(exc)!="DASHBOARD_UPGRADE_REQUIRED": raise
+        if str(exc) not in ("DASHBOARD_UPGRADE_REQUIRED","API_KEY_UPGRADE_REQUIRED"): raise
     # Only the existing verified D1 receives the bounded additive migration.
     query(client,root,dbid,CREATE_POLICY)
     query(client,root,dbid,"INSERT OR IGNORE INTO gateway_policy(id) VALUES(1)")
+    query(client,root,dbid,CREATE_API_KEY)
+    query(client,root,dbid,"INSERT OR IGNORE INTO mcp_api_key(id) VALUES(1)")
     if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
     data,kind=multipart(cfg,dbid)
     client.api("PUT",root+"/workers/scripts/"+name,data,kind)
@@ -316,6 +349,7 @@ def install(client,account,cfg):
             result=status(public,cfg)
             if result["matches"]:
                 management(public,cfg)
+                key_management(public,cfg)
                 http,_=public.request("POST",cfg["base"]+"/device/pair/status",None,{"hash":digest(cfg["pair"])})
                 if http==401: return result
         except Failure: pass
@@ -328,7 +362,7 @@ def main():
     try:
         action=json.loads(sys.stdin.readline(8193))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke"): raise Failure("INVALID_ACTION")
         TIMEOUT=action.get("timeout",20)
         if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
@@ -346,6 +380,16 @@ def main():
             raise Failure("CLIENT_ROTATION_PENDING")
         elif mode=="local" or mode=="import":
             out={"ok":True,**local_info(cfg)}
+        elif mode in ("key_status","key_rotate","key_revoke"):
+            if mode=="key_rotate":
+                key_state=rotate_api_key(client,cfg,action.get("revision"),action.get("days"))
+            elif mode=="key_revoke":
+                revision=action.get("revision")
+                if action.get("confirm")!="REVOKE" or type(revision) is not int or revision<0: raise Failure("CONFIRMATION_REQUIRED")
+                key_state=key_management(client,cfg,"revoke",{"revision":revision,"confirm":"REVOKE"})
+                if key_state["active"] or key_state["revision"]!=revision+1: raise Failure("KEY_REVOCATION_UNVERIFIED")
+            else: key_state=key_management(client,cfg)
+            out={"ok":True,**local_info(cfg),**key_state}
         elif mode=="probe":
             out={"ok":True,"acknowledged":probe_once(client,cfg)}
         elif mode in ("inspect","settings","revoke"):
