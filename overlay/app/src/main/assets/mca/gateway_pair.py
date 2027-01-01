@@ -206,7 +206,8 @@ def tool_management(client,cfg,op="status",payload=None):
     if http==404:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
     if http!=200 or not isinstance(data,dict):raise Failure("CLOUD_TOOLS_HTTP_"+str(http))
     if op=="status":
-        if set(data)!={"version","marker","active","mode","seconds"} or data["version"]!=1 or data["marker"]!=MARKER or type(data["active"]) is not bool or data["mode"] not in ("","key","oauth") or type(data["seconds"]) is not int or not 0<=data["seconds"]<=300:
+        if data.get("version")==1 and data.get("marker")==MARKER:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
+        if set(data)!={"version","marker","active","mode","seconds"} or data["version"]!=2 or data["marker"]!=MARKER or type(data["active"]) is not bool or data["mode"] not in ("","key","oauth") or type(data["seconds"]) is not int or not 0<=data["seconds"]<=300:
             raise Failure("INVALID_CLOUD_STATUS")
     return data
 
@@ -239,6 +240,8 @@ def cloud_poll(client,cfg,action):
     if set(result)!={"job"}:raise Failure("INVALID_CLOUD_JOB_RESPONSE")
     job=result["job"]
     if job is None:return {"ok":True,"completed":False}
+    if engine.validate_job(job,session) in engine.NATIVE:
+        return {"ok":True,"completed":False,"native_job":job}
     try:out=engine.dispatch(job,session)
     except engine.core.ToolError:
         # Invalid jobs never reach a local tool, and no private exception is returned.
@@ -247,6 +250,20 @@ def cloud_poll(client,cfg,action):
     result=tool_management(client,cfg,"result",{"session":session,"id":job["id"],"claim":job["claim"],"result":out})
     if result!={"ok":True}:raise Failure("CLOUD_RESULT_NOT_VERIFIED")
     return {"ok":True,"completed":True,"tool_error":bool(out.get("isError"))}
+
+def cloud_native_result(client,cfg,action):
+    engine=cloud_engine()
+    session,job,out=action.get("session"),action.get("job"),action.get("result")
+    if engine.validate_job(job,session) not in engine.NATIVE:
+        raise Failure("INVALID_NATIVE_JOB")
+    if not isinstance(out,dict) or set(out)!={"isError","content"} or type(out["isError"]) is not bool or not isinstance(out["content"],list) or len(out["content"])!=1 or len(json.dumps(out).encode())>engine.MAX_RESULT:
+        raise Failure("INVALID_NATIVE_RESULT")
+    c=out["content"][0]
+    if not isinstance(c,dict) or not ((set(c)=={"type","text"} and c["type"]=="text" and isinstance(c["text"],str)) or (job["name"]=="android_screenshot" and not out["isError"] and set(c)=={"type","mimeType","data"} and c["type"]=="image" and c["mimeType"]=="image/jpeg" and isinstance(c["data"],str) and len(c["data"])<=96000)):
+        raise Failure("INVALID_NATIVE_RESULT")
+    result=tool_management(client,cfg,"result",{"session":session,"id":job["id"],"claim":job["claim"],"result":out})
+    if result!={"ok":True}:raise Failure("CLOUD_RESULT_NOT_VERIFIED")
+    return {"ok":True,"completed":True,"tool_error":out["isError"]}
 
 def cloud_stop(client,cfg,action):
     session=action.get("session")
@@ -423,9 +440,9 @@ def main():
     global TIMEOUT
     fd=None
     try:
-        action=json.loads(sys.stdin.readline(8193))
+        action=json.loads(sys.stdin.readline(131073))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_poll","cloud_stop"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_poll","cloud_stop","cloud_native_result"): raise Failure("INVALID_ACTION")
         TIMEOUT=action.get("timeout",20)
         if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
@@ -459,6 +476,8 @@ def main():
             out=cloud_start(client,cfg,action)
         elif mode=="cloud_poll":
             out=cloud_poll(client,cfg,action)
+        elif mode=="cloud_native_result":
+            out=cloud_native_result(client,cfg,action)
         elif mode=="cloud_stop":
             out=cloud_stop(client,cfg,action)
         elif mode=="probe":

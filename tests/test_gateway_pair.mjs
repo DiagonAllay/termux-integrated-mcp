@@ -239,3 +239,32 @@ db.prepare("UPDATE mca_tool_session SET expires=? WHERE slot=1").run(t()-1);
 assert.equal((await req(routeTools+"poll","POST",{session:oauthArm.session},key)).status,409);
 assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools.map(x=>x.name),["mobile_ping"]);
 console.log("V4.8 tool relay passed: lease, auth-mode isolation, input schema, disabled tools, one active job, claim/replay, revocation, OAuth path, expiry, no retained completed job.");
+
+// V4.9 typed screenshot result and scope; fake MIME fixture tests transport, not camera.
+const nativeSession="b1".repeat(32);
+const nativeSpec={session:nativeSession,seconds:60,mode:"key",tools:["android_read_screen","android_screenshot","android_tap"]};
+const nativeKeyStatus=await keyStatus();
+assert.equal((await req(kroute+"rotate","POST",{revision:nativeKeyStatus.revision,hash:hash(replacement),days:7},key)).status,200);
+assert.equal((await req(routeTools+"status","POST",{},key)).status,200);
+assert.equal((await (await req(routeTools+"status","POST",{},key)).json()).version,2);
+assert.equal((await req(routeTools+"arm","POST",nativeSpec,key)).status,200);
+assert.deepEqual((await keyList(replacement)).result.tools.map(x=>x.name),["mobile_ping",...nativeSpec.tools]);
+assert.equal((await(await call("android_tap",{snapshot:"b".repeat(32),element:180})).json()).error.code,-32602);
+assert.equal((await(await call("android_type",{snapshot:"b".repeat(32),element:0,text:"test"})).json()).result.isError,true);
+let shot=call("android_screenshot",{}),nj;
+for(let i=0;i<30;i++){nj=(await(await req(routeTools+"poll","POST",{session:nativeSession},key)).json()).job;if(nj)break;await new Promise(r=>setTimeout(r,10))}
+assert.equal(nj?.name,"android_screenshot");
+const image={isError:false,content:[{type:"image",mimeType:"image/jpeg",data:"/9j/2Q=="}]};
+const nativeAck={session:nativeSession,id:nj.id,claim:nj.claim,result:image};
+assert.equal((await req(routeTools+"result","POST",{...nativeAck,result:{...image,content:[{...image.content[0],mimeType:"image/png"}]}},key)).status,400);
+assert.equal((await req(routeTools+"result","POST",nativeAck,key)).status,200);
+assert.ok(!JSON.stringify(db.prepare("SELECT result FROM mca_tool_job").get()).includes("/9j/2Q=="));
+assert.deepEqual((await(await shot).json()).result,image);
+let read=call("android_read_screen",{});nj=null;
+for(let i=0;i<30;i++){nj=(await(await req(routeTools+"poll","POST",{session:nativeSession},key)).json()).job;if(nj)break;await new Promise(r=>setTimeout(r,10))}
+assert.equal((await req(routeTools+"result","POST",{...nativeAck,id:nj.id,claim:nj.claim},key)).status,400);
+assert.equal((await req(routeTools+"result","POST",{...nativeAck,id:nj.id,claim:nj.claim,result:out},key)).status,200);
+assert.deepEqual((await(await read).json()).result,out);
+assert.equal((await req(routeTools+"stop","POST",{session:nativeSession},key)).status,200);
+assert.equal((await(await call("android_screenshot",{})).json()).result.isError,true);
+console.log("V4.9 native relay passed: typed image, encrypted storage, tool-specific image admission, auth and lease, schema, disarm.");

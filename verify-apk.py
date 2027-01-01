@@ -14,8 +14,8 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1011' versionName='0\.118\.3-mca\.4\.8'", badging, re.M):
-        raise ValueError("Expected V4.8 version and incremented update code.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1012' versionName='0\.118\.3-mca\.4\.9'", badging, re.M):
+        raise ValueError("Expected V4.9 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
@@ -29,6 +29,9 @@ def verify(apk, aapt):
                 candidates.append(block)
         if len(candidates) != 1 or not re.search(r"android:exported[^\n]*(?:0x0+|false)(?:\s|$)", candidates[0]):
             raise ValueError("Missing verified nonexported component: "+cls)
+    android=[b for b in blocks if b.startswith("service ") and 'McaAndroidService"' in b]
+    if len(android)!=1 or "android.permission.BIND_ACCESSIBILITY_SERVICE" not in android[0]:
+        raise ValueError("Missing system-protected Accessibility service")
     # AGP may shrink resource ZIP paths. Resolve the actual path from the table.
     aapt2 = str(Path(aapt).with_name("aapt2"))
     resources = subprocess.check_output([aapt2,"dump","resources",str(apk)],text=True)
@@ -55,10 +58,10 @@ def verify(apk, aapt):
                 raise ValueError("Native component is not AArch64 ELF64: "+library)
         dex_paths=[n for n in names if re.fullmatch(r"classes\d*\.dex",n)]
         if not dex_paths: raise ValueError("No DEX.")
-        for marker in ("Termux MCA · V4.8","One-time connection test","Show private pairing code","Screenshots allowed on normal pages;","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1","MCA_ALLOWED_TOOLS","MCA_ARM_MINUTES","API key authentication","Private API key","Cloudflare tools","Arm API key tools"):
+        for marker in ("Termux MCA · V4.9","One-time connection test","Show private pairing code","Screenshots allowed on normal pages;","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1","MCA_ALLOWED_TOOLS","MCA_ARM_MINUTES","API key authentication","Private API key","Cloudflare tools","Arm API key tools","Android interaction","Approve once","android_read_screen"):
             if not any(marker.encode("utf-8") in z.read(n) for n in dex_paths):
                 raise ValueError("Missing compiled integration marker: "+marker)
-        for p in sorted(list(ASSETS.glob("*.py"))+list(ASSETS.glob("*.mjs"))):
+        for p in sorted(list(ASSETS.glob("*.py"))+list(ASSETS.glob("*.mjs"))+list(ASSETS.glob("*.json"))):
             item="assets/mca/"+p.name
             data=z.read(item)
             if data!=p.read_bytes(): raise ValueError("Bundled source mismatch: "+item)

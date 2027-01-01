@@ -16,6 +16,8 @@ core.LEASE=core.STATE/"cloud-lease.json"
 full.QUEUE=core.STATE/"cloud-command-requests"
 HEX=re.compile(r"[0-9a-f]{64}\Z")
 NAMES={x["name"] for x in full.TOOLS if x["name"]!="mobile_ping"}
+NATIVE={x["name"] for x in json.loads(Path(__file__).with_name("android_tools.json").read_text())}
+NAMES.update(NATIVE)
 MAX_RESULT=110000
 
 def valid_session(value):
@@ -61,13 +63,18 @@ def local_stop(session):
         if load_lease()["session"]==session:core.disarm()
     except core.ToolError:pass
 
-def dispatch(job,session):
+def validate_job(job,session):
     lease=load_lease()
     if lease["session"]!=session or not isinstance(job,dict) or set(job)!={"id","name","args","claim","session","expires"} or not all(valid_session(job.get(k)) for k in ("id","claim","session")) or job["session"]!=session or type(job["expires"]) is not int or not time.time()<job["expires"]<=time.time()+45:
         raise core.ToolError("Invalid or stale cloud job.")
     name=job["name"]
     if not isinstance(name,str) or name not in lease["tools"] or name not in NAMES:
         raise core.ToolError("Cloud tool not permitted.")
+    return name
+
+def dispatch(job,session):
+    name=validate_job(job,session)
+    if name in NATIVE:raise core.ToolError("Native tool requires the Android service.")
     # Validate again with the exact existing local registry, including scoped path and
     # command-specific constraints, independent of the Worker validation.
     if name in core.BY_NAME:core.validate(name,job["args"])

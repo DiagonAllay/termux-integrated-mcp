@@ -28,6 +28,8 @@ public final class McaDashboardActivity extends Activity {
     private String page="home";
     private JSONObject profile,managed,keyState,cloudState;
     private boolean busy,active;
+    private String nativePackage="";
+    private boolean nativeReadOnly=true;
     private int generation;
     private AlertDialog privateDialog;
     private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();ui.postDelayed(this,1500);}};
@@ -86,15 +88,18 @@ public final class McaDashboardActivity extends Activity {
             live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(McaProofService.cloudActive?"Active · "+Math.max(0,(McaProofService.cloudUntil-SystemClock.elapsedRealtime())/1000)+" sec · "+McaProofService.toolResults+" results":"Disarmed")+"\nTemporary tunnel: "+tunnel);
         }
     }
-    private void confirmCloudArm(String auth){
+    private void confirmCloudArm(String auth){confirmCloudArm(auth,false);}
+    private void confirmCloudArm(String auth,boolean nativeMode){
         if(McaProofService.running||McaProofService.cloudActive||tunnelActive()){
             toast("Stop proof listener and temporary tunnel first");return;
         }
         String tools=config.allowedTools();
-        if(tools.isEmpty()||"mobile_ping".equals(tools)){toast("Enable at least one extended tool first");return;}
+        if(!nativeMode&&(tools.isEmpty()||"mobile_ping".equals(tools))){toast("Enable at least one extended tool first");return;}
+        if(nativeMode&&(!McaAndroidService.connected()||!McaAndroidService.validPackage(this,nativePackage))){toast("Enable Android accessibility and choose an app first");return;}
+        String nativeSummary=nativeMode?"\n\nNative app: "+nativePackage+"\nRead-only: "+(nativeReadOnly||config.bool("readonly"))+"\nAll screen reads, screenshots and UI actions need your approval on the phone. Secure screens are unavailable.":"";
         new AlertDialog.Builder(this).setTitle("Arm cloud tools for "+config.number("arm")+" minutes?")
-            .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. Commands require separate local keyboard approval and run with Termux permissions.\n\n"+tools.replace(",",", "))
-            .setPositiveButton("Arm locally",(d,w)->{McaProofService.startCloud(this,auth);updateLive();})
+            .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. Commands require separate local keyboard approval and run with Termux permissions.\n\n"+tools.replace(",",", ")+nativeSummary)
+            .setPositiveButton("Arm locally",(d,w)->{if(nativeMode)McaProofService.startCloud(this,auth,nativePackage,nativeReadOnly);else McaProofService.startCloud(this,auth);updateLive();})
             .setNegativeButton("Cancel",null).show();
     }
     private void show(String target){
@@ -102,7 +107,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.8");note("Local management · Cloudflare tools, proof and temporary tunnel");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9");note("Local management · Cloudflare tools, proof and temporary tunnel");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
@@ -110,6 +115,7 @@ public final class McaDashboardActivity extends Activity {
                 opt("Advanced settings", "advanced",true);
                 row("Gateway & connection profile","Existing Cloudflare Worker, D1 and local profile","gateway");
                 row("API key authentication","Generate, rotate or revoke the cloud access key","apikey");
+                row("Android interaction","Screen reading, app-window screenshots and approved gestures","android");
                 row("Cloudflare tools","Timed local arm · API key or OAuth · scoped tools","cloud");
                 row("OAuth & pairing","Private connection details, renewal controls","oauth");
                 row("Connection & service","Proof listener, reconnect and background preferences","service");
@@ -156,10 +162,33 @@ public final class McaDashboardActivity extends Activity {
                 button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 note("In ChatGPT, choose Server URL, API key and Bearer if offered. Paste the generated key into the credential field, never the URL. If lost or a request times out, check status and generate a replacement.");
                 break;
+            case "android":
+                title("Android interaction");live=text("",16,ACCENT);updateLive();
+                note("Optional. Enable Android accessibility yourself. Choose one user-installed app. Native access is off by default; every screen read, screenshot and action needs on-phone approval. No protected screens, system apps, keyboard access or background recording.");
+                field("Accessibility",McaAndroidService.connected()?"Connected":"Not enabled");
+                button("Open Android accessibility settings",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                field("Selected app",nativePackage.isEmpty()?"None":nativePackage);
+                button("Choose a supported app",()->{
+                    if(McaProofService.running||McaProofService.cloudActive){toast("Stop cloud session first");return;}
+                    List<android.content.pm.ResolveInfo> apps=getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
+                    TreeMap<String,String> choices=new TreeMap<>();
+                    for(android.content.pm.ResolveInfo app:apps){String pkg=app.activityInfo.packageName;if(McaAndroidService.validPackage(this,pkg))choices.put(app.loadLabel(getPackageManager())+" · "+pkg,pkg);}
+                    String[] names=choices.keySet().toArray(new String[0]);
+                    if(names.length==0){toast("No supported user-installed launcher apps");return;}
+                    new AlertDialog.Builder(this).setTitle("Select one app").setItems(names,(d,w)->{nativePackage=choices.get(names[w]);show("android");}).setNegativeButton("Cancel",null).show();
+                });
+                Switch ro=new Switch(this);ro.setTextColor(FG);ro.setText("Native read-only");ro.setChecked(nativeReadOnly||config.bool("readonly"));ro.setEnabled(!McaProofService.running&&!config.bool("readonly"));body.addView(ro);
+                ro.setOnCheckedChangeListener((v,b)->nativeReadOnly=b);
+                button("Arm Android + API key tools",()->confirmCloudArm("key",true));
+                button("Arm Android + OAuth tools",()->confirmCloudArm("oauth",true));
+                button("Open selected app locally",()->{try{Intent launch=getPackageManager().getLaunchIntentForPackage(nativePackage);if(launch!=null&&McaAndroidService.validPackage(this,nativePackage))startActivity(launch);else toast("Choose an app first");}catch(Exception e){toast("App launch unavailable");}});
+                button("Stop & disarm",()->{McaProofService.stop(this);McaAndroidService.disarm();updateLive();});
+                note("Android 14+ for safe window screenshots. Use Check cloud tool support and Upgrade existing gateway on the Cloudflare tools page before arming. Refresh MCP tool discovery while armed. The connection URL and credentials are unchanged.");
+                break;
             case "cloud":
                 title("Cloudflare tools");live=text("",16,ACCENT);updateLive();
                 note("The existing Worker and D1 relay scoped tool arguments and results. Data can pass through Cloudflare storage; do not put secrets in tool arguments or results. No permanent remote grant or unrestricted Android access is granted.");
-                if(cloudState!=null&&cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.8 ready · disarmed");
+                if(cloudState!=null&&cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.9 ready · disarmed");
                 else if(cloudState!=null)note("Not verified · "+McaLogs.safe(cloudState.optString("error")));
                 button("Check cloud tool support",()->request("cloud_status",null,r->{cloudState=r;show("cloud");}));
                 button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
@@ -298,7 +327,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.8\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.9\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);

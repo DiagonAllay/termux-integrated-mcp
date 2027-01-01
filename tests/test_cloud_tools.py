@@ -80,6 +80,37 @@ class TestCloudTools(unittest.TestCase):
         self.assertEqual(g.cloud_poll(client,cfg,{"session":session}),{"ok":True,"completed":True,"tool_error":False})
         self.assertTrue(g.cloud_stop(client,cfg,{"session":session})["ok"])
         self.assertFalse(c.core.lease_info()["armed"])
+    def test_native_catalog_and_separate_dispatch(self):
+        js=(assets/"gateway_pair_worker.mjs").read_text()
+        native=json.loads(js.split("const ANDROID=",1)[1].split(";\n",1)[0])
+        self.assertEqual(native,json.loads((assets/"android_tools.json").read_text()))
+        self.assertEqual(c.NATIVE,{x["name"] for x in native})
+        self.arm(["android_screenshot"])
+        job=self.job("android_screenshot",{})
+        self.assertEqual(c.validate_job(job,self.session),"android_screenshot")
+        with self.assertRaises(c.core.ToolError):c.dispatch(job,self.session)
+        with self.assertRaises(c.core.ToolError):c.validate_job(self.job("android_tap",{}),self.session)
+    def test_native_roundtrip_and_stale_result(self):
+        self.arm(["android_screenshot"])
+        job=self.job("android_screenshot",{})
+        out={"isError":False,"content":[{"type":"image","mimeType":"image/jpeg","data":"/9j/2Q=="}]}
+        class Client:
+            def request(self,method,url,token,data):
+                if url.endswith("/poll"):return 200,{"job":job}
+                if url.endswith("/result"):
+                    assert data["claim"]==job["claim"] and data["result"]==out
+                    return 200,{"ok":True}
+                raise AssertionError(url)
+        client=Client()
+        self.assertEqual(g.cloud_poll(client,self.cfg,{"session":self.session})["native_job"],job)
+        self.assertTrue(g.cloud_native_result(client,self.cfg,{"session":self.session,"job":job,"result":out})["completed"])
+        with self.assertRaises(g.Failure):g.cloud_native_result(client,self.cfg,{"session":self.session,"job":job,"result":{"isError":False,"content":[{"type":"image","mimeType":"image/png","data":"abc"}]}})
+        c.local_stop(self.session)
+        with self.assertRaises(c.core.ToolError):g.cloud_native_result(client,self.cfg,{"session":self.session,"job":job,"result":out})
+    def test_gateway_upgrade_required(self):
+        class Client:
+            def request(self,*a):return 200,{"version":1,"marker":g.MARKER,"active":False,"mode":"","seconds":0}
+        with self.assertRaisesRegex(g.Failure,"CLOUD_TOOLS_UPGRADE_REQUIRED"):g.tool_management(Client(),self.cfg)
     def test_failed_cloud_arm_disarms(self):
         class Client:
             def request(self,*a):return 404,{}

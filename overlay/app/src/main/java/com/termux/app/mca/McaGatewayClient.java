@@ -19,7 +19,7 @@ final class McaGatewayClient {
         File python=new File(prefix,"bin/python");
         if(!python.isFile())return error("PYTHON_REQUIRED");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
-        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs","cloud_tools.py","mca.py","mca_full.py"}){
+        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs","cloud_tools.py","android_tools.json","mca.py","mca_full.py"}){
             File dest=new File(dir,name);ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             try(InputStream in=c.getAssets().open("mca/"+name)){
                 byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)bytes.write(b,0,n);

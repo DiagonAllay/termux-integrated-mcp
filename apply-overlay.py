@@ -25,13 +25,19 @@ def apply(root):
         if blob(data)!=sha:raise SystemExit(f"Source pin mismatch: {name}; no edits applied.")
         contents[name]=data.decode("utf-8")
     manifest,activity,layout,gradle=FILES
-    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1011")
+    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1012")
     contents[manifest]=replace_once(contents[manifest],"    </application>",'''
         <!-- Integrated MCP UI and supervisor are intentionally not exported. -->
         <activity android:name=".app.mca.McaActivity" android:exported="false" />
         <activity android:name=".app.mca.McaPairingActivity" android:exported="false" />
         <activity android:name=".app.mca.McaDashboardActivity" android:exported="false" />
         <activity android:name=".app.mca.McaTestCredentialsActivity" android:exported="false" android:excludeFromRecents="true" />
+        <service android:name=".app.mca.McaAndroidService" android:exported="true"
+            android:label="Termux MCA · Android interaction"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/mca_android_accessibility" />
+        </service>
         <service android:name=".app.mca.McaProofService" android:exported="false" />
         <receiver android:name=".app.mca.McaBootReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>

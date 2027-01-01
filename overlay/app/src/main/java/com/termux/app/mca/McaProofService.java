@@ -19,6 +19,8 @@ public final class McaProofService extends Service {
     static volatile long cloudUntil=0;
     private String cloudSession;
     private String cloudAuth;
+    private String androidPackage="";
+    private boolean androidReadOnly=true;
     static volatile String status="Stopped";
     static volatile int acknowledgements=0;
     private volatile boolean stopping;
@@ -38,7 +40,8 @@ public final class McaProofService extends Service {
             .setContentIntent(open).setOngoing(true).addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop listener",stop).build();
     }
     static void start(Context c){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start"));}catch(Exception e){status="Android blocked service start";}}
-    static void startCloud(Context c,String auth){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start_tools").putExtra("auth",auth));}catch(Exception e){status="Android blocked cloud service start";}}
+    static void startCloud(Context c,String auth){startCloud(c,auth,"",true);}
+    static void startCloud(Context c,String auth,String pkg,boolean ro){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start_tools").putExtra("auth",auth).putExtra("native_package",pkg).putExtra("native_readonly",ro));}catch(Exception e){status="Android blocked cloud service start";}}
     static void stop(Context c){c.stopService(new Intent(c,McaProofService.class));}
     private void publish(String s){
         if(!s.equals(status))McaLogs.add(this,s);
@@ -52,6 +55,11 @@ public final class McaProofService extends Service {
         if(cloudActive){publish("Previous cloud session stopping");stopSelf();return START_NOT_STICKY;}
         if(cloud){
             cloudAuth=i.getStringExtra("auth");
+            androidPackage=i.getStringExtra("native_package");if(androidPackage==null)androidPackage="";
+            androidReadOnly=i.getBooleanExtra("native_readonly",true)||settings.bool("readonly");
+            if(!androidPackage.isEmpty()&&(!McaAndroidService.connected()||!McaAndroidService.validPackage(this,androidPackage))){
+                publish("Enable accessibility and select a supported app first");stopSelf();return START_NOT_STICKY;
+            }
             String tunnel=new JSONObjectSafe(McaService.state).status;
             if(!Arrays.asList("stopped","error","dependency_missing","setup_failed","failed").contains(tunnel)||!Arrays.asList("key","oauth").contains(cloudAuth)){
                 publish("Stop temporary tunnel before arming cloud tools");stopSelf();return START_NOT_STICKY;
@@ -89,11 +97,15 @@ public final class McaProofService extends Service {
             int seconds=settings.number("arm")*60;
             JSONArray tools=new JSONArray();
             for(String name:settings.allowedTools().split(","))if(!name.isEmpty()&&!"mobile_ping".equals(name))tools.put(name);
+            if(!androidPackage.isEmpty()){
+                for(String name:McaAndroidService.TOOLS)if(!androidReadOnly||Arrays.asList("android_read_screen","android_screenshot","android_device_status").contains(name))tools.put(name);
+            }
             if(tools.length()==0){publish("No extended cloud tools permitted");return;}
             cloudUntil=SystemClock.elapsedRealtime()+seconds*1000L;
             JSONObject started=McaGatewayClient.execute(this,new JSONObject().put("mode","cloud_start").put("session",cloudSession).put("auth",cloudAuth).put("seconds",seconds).put("tools",tools));
             if(!started.optBoolean("ok")){publish("Cloud arm not verified · "+McaLogs.safe(started.optString("error")));return;}
-            publish("Cloud tools armed ("+cloudAuth+")");
+            if(!androidPackage.isEmpty())McaAndroidService.arm(cloudSession,androidPackage,androidReadOnly);
+            publish("Cloud tools armed ("+cloudAuth+")"+(androidPackage.isEmpty()?"":" · native local approvals"));
             while(!stopping&&!Thread.currentThread().isInterrupted()&&SystemClock.elapsedRealtime()<cloudUntil){
                 if(!settings.eligible(this)){publish("Network changed · cloud tools disarmed");break;}
                 // Preserve the original phone ping round-trip; poll extended jobs separately.
@@ -102,6 +114,13 @@ public final class McaProofService extends Service {
                 if(ping.optBoolean("acknowledged")){acknowledgements++;McaLogs.add(this,"Phone proof acknowledged");}
                 if(stopping||SystemClock.elapsedRealtime()>=cloudUntil)break;
                 JSONObject result=cloudRequest("cloud_poll");
+                if(result.has("native_job")){
+                    JSONObject job=result.getJSONObject("native_job");
+                    if(androidPackage.isEmpty()||!Arrays.asList(McaAndroidService.TOOLS).contains(job.optString("name"))){publish("Unexpected native job · disarmed");break;}
+                    JSONObject nativeResult=McaAndroidService.execute(job,cloudSession);
+                    if(stopping||SystemClock.elapsedRealtime()>=cloudUntil)break;
+                    result=McaGatewayClient.execute(this,new JSONObject().put("mode","cloud_native_result").put("session",cloudSession).put("job",job).put("result",nativeResult));
+                }
                 if(!result.optBoolean("ok")){publish("Cloud tools disarmed · "+McaLogs.safe(result.optString("error")));break;}
                 if(result.optBoolean("completed")){toolResults++;McaLogs.add(this,result.optBoolean("tool_error")?"Cloud tool returned error":"Cloud tool returned result");}
                 waitSeconds(Math.max(1,settings.number("proof_poll")));
@@ -109,7 +128,7 @@ public final class McaProofService extends Service {
         }catch(InterruptedException ignored){}catch(Exception e){publish("Cloud tools stopped · local helper failed");}
         finally{
             // Disarm before any network cleanup. Stop/revoke never auto-rearms.
-            deleteCloudLease();cloudUntil=0;
+            McaAndroidService.disarm();deleteCloudLease();cloudUntil=0;
             Thread.interrupted();
             try{cloudRequest("cloud_stop");}catch(Exception ignored){}
             cloudActive=false;running=false;
@@ -156,7 +175,7 @@ public final class McaProofService extends Service {
         }
     }
     @Override public void onDestroy(){
-        stopping=true;running=false;deleteCloudLease();Thread t=worker;if(t!=null)t.interrupt();stopForeground(true);
+        stopping=true;running=false;McaAndroidService.disarm();deleteCloudLease();Thread t=worker;if(t!=null)t.interrupt();stopForeground(true);
         if(worker!=null&&!"Listener stopped".equals(status))publish("Stopped");
         if(worker==null)cloudActive=false;
         super.onDestroy();
