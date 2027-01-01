@@ -20,11 +20,17 @@ final class McaGatewayClient {
         if(!python.isFile())return error("PYTHON_REQUIRED");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
         for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs"}){
-            File temp=File.createTempFile("pair-",".tmp",dir);
-            try(InputStream in=c.getAssets().open("mca/"+name);OutputStream out=new FileOutputStream(temp)){
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
+            File dest=new File(dir,name);ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+            try(InputStream in=c.getAssets().open("mca/"+name)){
+                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)bytes.write(b,0,n);
             }
-            if(!temp.renameTo(new File(dir,name))){temp.delete();throw new IOException();}
+            byte[] expected=bytes.toByteArray();
+            // Long-running listener checks bundled bytes, without rewriting unchanged files every poll.
+            if(java.nio.file.Files.isRegularFile(dest.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)&&dest.length()==expected.length&&
+               java.util.Arrays.equals(java.nio.file.Files.readAllBytes(dest.toPath()),expected))continue;
+            File temp=File.createTempFile("pair-",".tmp",dir);
+            try(OutputStream out=new FileOutputStream(temp)){out.write(expected);}
+            if(!temp.renameTo(dest)){temp.delete();throw new IOException();}
         }
         ProcessBuilder pb=new ProcessBuilder(python.getPath(),"-I",new File(dir,"gateway_pair.py").getPath()).directory(home);
         pb.redirectError(new File("/dev/null"));

@@ -55,7 +55,7 @@ def verify(apk, aapt):
                 raise ValueError("Native component is not AArch64 ELF64: "+library)
         dex_paths=[n for n in names if re.fullmatch(r"classes\d*\.dex",n)]
         if not dex_paths: raise ValueError("No DEX.")
-        for marker in ("Termux MCA · V4.6","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1"):
+        for marker in ("Termux MCA · V4.6","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1","MCA_ALLOWED_TOOLS","MCA_ARM_MINUTES"):
             if not any(marker.encode("utf-8") in z.read(n) for n in dex_paths):
                 raise ValueError("Missing compiled integration marker: "+marker)
         for p in sorted(list(ASSETS.glob("*.py"))+list(ASSETS.glob("*.mjs"))):

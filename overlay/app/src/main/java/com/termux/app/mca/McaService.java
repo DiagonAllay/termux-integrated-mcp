@@ -80,6 +80,9 @@ public final class McaService extends Service {
         e.put("TMPDIR",new File(prefix,"tmp").getPath());
         e.put("SHELL",new File(prefix,"bin/bash").getPath());
         e.put("LANG","C.UTF-8");e.put("MCA_STATE_DIR",new File(home,".mca-integrated-v4").getPath());
+        McaSettings config=new McaSettings(this);
+        e.put("MCA_ALLOWED_TOOLS",config.allowedTools());
+        e.put("MCA_ARM_MINUTES",Integer.toString(config.number("arm")));
         File preload=new File(prefix,"lib/libtermux-exec.so");
         if(preload.isFile())e.put("LD_PRELOAD",preload.getPath());
         e.remove("PYTHONHOME");e.remove("PYTHONPATH");e.remove("PYTHONSTARTUP");

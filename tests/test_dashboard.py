@@ -89,6 +89,15 @@ class Dashboard(unittest.TestCase):
                 with patch.object(g,"check_identity"),patch.object(g,"status",return_value={"matches":False}):
                     with self.assertRaisesRegex(g.Failure,"PAIR_HASH_MISMATCH"):g.import_profile(None,new)
                 self.assertEqual(g.read_config(),self.cfg)
+    def test_native_settings_wired_to_supervisor_and_tool_registry(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main"
+        java=(root/"java/com/termux/app/mca/McaService.java").read_text()
+        self.assertIn('e.put("MCA_ALLOWED_TOOLS",config.allowedTools())',java)
+        self.assertIn('e.put("MCA_ARM_MINUTES",Integer.toString(config.number("arm")))',java)
+        prefs=(root/"java/com/termux/app/mca/McaSettings.java").read_text()
+        import re
+        names=set(re.findall(r'"([a-z]+_[a-z_]+)"',re.search(r'TOOLS=\{(.*?)\};',prefs).group(1)))
+        self.assertEqual(names,{x["name"] for x in remote_mcp.mca.TOOLS})
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])

@@ -91,7 +91,7 @@ public final class McaProofService extends Service {
     }
     @Override public void onDestroy(){
         stopping=true;running=false;Thread t=worker;if(t!=null)t.interrupt();stopForeground(true);
-        if("Starting".equals(status)||status.startsWith("Listening"))publish("Stopped");
+        if(worker!=null&&!"Listener stopped".equals(status))publish("Stopped");
         super.onDestroy();
     }
 }
