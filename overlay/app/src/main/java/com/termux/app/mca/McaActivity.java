@@ -30,8 +30,9 @@ public final class McaActivity extends Activity {
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
-        add("Termux MCP · V4.5",24);
+        add("Termux MCP · V4.6 · Temporary tunnel",24);
         summary=add("Stopped",18);
+        button("Configuration dashboard",()->{startActivity(new Intent(this,McaDashboardActivity.class));finish();});
         button("Cloud gateway pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
         add("Temporary tunnel controls",18);
         setup=button("Install / update required packages",()->new AlertDialog.Builder(this)
@@ -45,7 +46,7 @@ public final class McaActivity extends Activity {
         details=add("",16);
         credentials=button("Show private connection details",this::showCredentials);
         pair=button("Generate new pairing code",()->send("pair"));
-        arm=button("Arm for 5 minutes",()->new AlertDialog.Builder(this)
+        arm=button("Arm locally",()->new AlertDialog.Builder(this)
             .setTitle("Allow bounded device actions?")
             .setMessage("Only the paired MCP client can request tools. Arbitrary command requests remain queued for local terminal review.")
             .setPositiveButton("Arm",(d,w)->send("arm")).setNegativeButton("Cancel",null).show());
@@ -121,7 +122,7 @@ public final class McaActivity extends Activity {
                 if(credentialDialog!=null)credentialDialog.dismiss();
             }
             start.setEnabled(!active);setup.setEnabled(!active);stop.setEnabled(active);
-            arm.setEnabled(ready);disarm.setEnabled(ready);pair.setEnabled(ready);refresh.setEnabled(ready);credentials.setEnabled(ready);
+            arm.setText("Arm for "+data.optInt("arm_minutes",new McaSettings(this).number("arm"))+" minute(s)");arm.setEnabled(ready);disarm.setText("Arm for "+data.optInt("arm_minutes",new McaSettings(this).number("arm"))+" minute(s)");arm.setEnabled(ready);pair.setEnabled(ready);refresh.setEnabled(ready);credentials.setEnabled(ready);
         }catch(Exception ignored){}
     }
     @Override protected void onResume(){super.onResume();handler.post(tick);}

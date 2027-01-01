@@ -7,6 +7,10 @@ import urllib.request, urllib.error
 
 API="https://api.cloudflare.com/client/v4"
 MARKER="MCA-GATEWAY-PROOF-V1"
+TIMEOUT=20
+LIMITS={"pair_seconds":(900,1800,3600,7200),"access_seconds":(300,900,1800),"refresh_seconds":(3600,21600,43200,86400),"code_seconds":(90,180,300),"probe_enabled":(0,1)}
+CREATE_POLICY="CREATE TABLE IF NOT EXISTS gateway_policy(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,pair_seconds INTEGER NOT NULL DEFAULT 7200,access_seconds INTEGER NOT NULL DEFAULT 1800,refresh_seconds INTEGER NOT NULL DEFAULT 86400,code_seconds INTEGER NOT NULL DEFAULT 300,probe_enabled INTEGER NOT NULL DEFAULT 1,last_renew INTEGER NOT NULL DEFAULT 0)"
+
 CONFIG=Path.home()/".mca-gateway-proof.json"
 WORKER=Path(__file__).with_name("gateway_pair_worker.mjs").read_text()
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -31,7 +35,7 @@ class Client:
                 data = json.dumps(data).encode()
         req = urllib.request.Request(url, method=method, headers=headers, data=data)
         try:
-            with self.opener.open(req, timeout=20) as response:
+            with self.opener.open(req, timeout=TIMEOUT) as response:
                 status = response.status
                 raw = response.read(512001)
         except urllib.error.HTTPError as exc:
@@ -111,6 +115,7 @@ def query(client,root,db_id,sql,params=None):
 
 PENDING=CONFIG.with_name(CONFIG.name+'.pair-pending')
 REPAIR_PENDING=CONFIG.with_name(CONFIG.name+'.oauth-repair-pending')
+ROTATION_PENDING=CONFIG.with_name(CONFIG.name+'.v46-secret-pending')
 LOCK=CONFIG.with_name(CONFIG.name+'.app-lock')
 def digest(code): return hashlib.sha256(code.encode()).hexdigest()
 def at(path, cfg=None):
@@ -164,10 +169,119 @@ def check(client,cfg,mode):
         cfg=pending
     return cfg,current
 
+def valid_policy(p):
+    return isinstance(p,dict) and set(p)==set(LIMITS)|{"revision"} and type(p.get("revision")) is int and p["revision"]>=0 and all(type(p.get(k)) is int and p[k] in values for k,values in LIMITS.items())
+
+def management(client,cfg,op="status",payload=None):
+    http,data=client.request("POST",cfg["base"]+"/device/manage/"+op,cfg["device_key"],payload or {})
+    if http==404: raise Failure("DASHBOARD_UPGRADE_REQUIRED")
+    if http==409: raise Failure("STALE_GATEWAY_SETTINGS")
+    if http!=200 or not isinstance(data,dict) or data.get("version")!=2 or data.get("marker")!=MARKER or not valid_policy(data.get("settings")):
+        raise Failure("MANAGEMENT_HTTP_"+str(http))
+    counts=data.get("counts"); events=data.get("events")
+    if not isinstance(counts,dict) or set(counts)!={"requests","codes","access","refresh"} or any(type(v) is not int or not 0<=v<=1000000 for v in counts.values()):
+        raise Failure("INVALID_GATEWAY_COUNTS")
+    allowed={"authorize_ok","code_issued","token_received","token_invalid_client","token_invalid_target","token_bad_code","token_bad_redirect","token_bad_verifier","token_unknown_code","token_expired_code","token_pkce_mismatch","token_invalid_grant","token_issued","token_form_error","token_origin_rejected","token_issue_error","mcp_initialize","mcp_tools_list"}
+    if not isinstance(events,dict) or set(events)-allowed or any(not isinstance(v,dict) or set(v)!={"count","last_seen"} or any(type(x) is not int or x<0 for x in v.values()) for v in events.values()):
+        raise Failure("INVALID_GATEWAY_EVENTS")
+    return {"settings":data["settings"],"counts":counts,"events":events}
+
+def check_identity(public,cfg):
+    http,body=public.request("GET",cfg["base"]+"/health")
+    if http!=200 or body!={"ok":True,"marker":MARKER}: raise Failure("PROOF_HEALTH_NOT_VERIFIED")
+    http,body=public.request("POST",cfg["base"]+"/device/poll",cfg["device_key"],{"verify":True})
+    if http!=400 or body!={"error":"invalid_request"}: raise Failure("DEVICE_KEY_NOT_VERIFIED")
+    form=urlencode({"client_id":"mca-owner","client_secret":cfg["client_secret"],"grant_type":"mca_credential_probe"}).encode()
+    http,body=public.request("POST",cfg["base"]+"/token",data=form,content_type="application/x-www-form-urlencoded")
+    if http!=400 or body!={"error":"unsupported_grant_type"}: raise Failure("CURRENT_OAUTH_SECRET_NOT_VERIFIED")
+
+def import_profile(client,new):
+    if not isinstance(new,dict) or set(new)!={"base","client_secret","device_key","pair"} or not base_valid(new.get("base")) or not all(is_hex(new.get(k)) for k in ("client_secret","device_key","pair")):
+        raise Failure("INVALID_PRIVATE_PROFILE")
+    if any(p.exists() or p.is_symlink() for p in (PENDING,REPAIR_PENDING,ROTATION_PENDING)):
+        raise Failure("PRIOR_RENEWAL_PENDING")
+    # Only user-entered credentials are sent to the candidate host; never forward old secrets.
+    check_identity(client,new)
+    if not status(client,new)["matches"]: raise Failure("PAIR_HASH_MISMATCH")
+    old=read_config() if CONFIG.exists() or CONFIG.is_symlink() else None
+    staged=CONFIG.with_name(CONFIG.name+".import-"+secrets.token_hex(8))
+    try:
+        at(staged,new)
+        if (read_config() if CONFIG.exists() or CONFIG.is_symlink() else None)!=old: raise Failure("LOCAL_CONFIG_CHANGED")
+        os.replace(staged,CONFIG)
+    finally:
+        if staged.exists(): staged.unlink()
+    return read_config()
+
+def local_info(cfg):
+    name=urlsplit(cfg["base"]).hostname.split(".")[0]
+    return {"mcp_url":cfg["base"]+"/mcp","base":cfg["base"],"worker":name,"database":name,
+            "client_id":"mca-owner","scope":"mca.probe","authorize":cfg["base"]+"/authorize","token_url":cfg["base"]+"/token","callback":"https://chatgpt.com/connector_platform_oauth_redirect"}
+
+def probe_once(client,cfg):
+    # Only the fixed random proof challenge is accepted; never dispatch a remote command.
+    http,body=client.request("POST",cfg["base"]+"/device/poll",cfg["device_key"],{})
+    if http!=200 or not isinstance(body,dict) or set(body)!={"job"}: raise Failure("PROBE_HTTP_"+str(http))
+    job=body["job"]
+    if job is None: return False
+    if not isinstance(job,dict) or set(job)!={"id","challenge","claim"} or not all(is_hex(v) for v in job.values()):
+        raise Failure("INVALID_PROBE_JOB")
+    http,body=client.request("POST",cfg["base"]+"/device/result",cfg["device_key"],job)
+    if http!=200 or body!={"ok":True}: raise Failure("PROBE_ACK_HTTP_"+str(http))
+    return True
+
+def credential_matches(client,cfg):
+    form=urlencode({"client_id":"mca-owner","client_secret":cfg["client_secret"],"grant_type":"mca_credential_probe"}).encode()
+    http,body=client.request("POST",cfg["base"]+"/token",data=form,content_type="application/x-www-form-urlencoded")
+    if http==400 and body=={"error":"unsupported_grant_type"}: return True
+    if http==401 and body=={"error":"invalid_client"}: return False
+    raise Failure("CURRENT_OAUTH_SECRET_NOT_VERIFIED")
+
+def rotate_secret(admin,account,cfg):
+    # Same verified proof resource, same DB, same device key. Staged local recovery
+    # precedes deployment; never retry an uncertain upload automatically.
+    if any(p.exists() or p.is_symlink() for p in (PENDING,REPAIR_PENDING)): raise Failure("PRIOR_RENEWAL_PENDING")
+    if not re.fullmatch(r"[0-9A-Fa-f]{32}",account) or not isinstance(admin.token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,256}",admin.token): raise Failure("INVALID_ADMIN_INPUT")
+    root="/accounts/"+account
+    name,sub,_=urlsplit(cfg["base"]).hostname.split(".",2)
+    if admin.api("GET",root+"/workers/subdomain").get("subdomain")!=sub: raise Failure("ACCOUNT_SUBDOMAIN_MISMATCH")
+    dbs=admin.api("GET",root+"/d1/database?name="+quote(name))
+    matches=[d for d in dbs if d.get("name")==name]
+    if len(matches)!=1 or not re.fullmatch(r"[0-9a-fA-F-]{36}",matches[0].get("uuid","")): raise Failure("EXISTING_DATABASE_NOT_UNIQUE")
+    dbid=matches[0]["uuid"]
+    result=admin.api("POST",root+"/d1/database/"+dbid+"/query",{"sql":"SELECT marker,hash FROM gateway_marker JOIN pairing ON pairing.id=gateway_marker.id WHERE gateway_marker.id=1"})
+    if len(result)!=1 or not result[0].get("success") or result[0].get("results")!=[{"marker":MARKER,"hash":digest(cfg["pair"])}]: raise Failure("DATABASE_PROOF_OR_PAIR_MISMATCH")
+    public=Client(None)
+    if not status(public,cfg)["matches"]: raise Failure("PAIR_HASH_MISMATCH")
+    management(public,cfg)
+    pending=at(ROTATION_PENDING) if ROTATION_PENDING.exists() or ROTATION_PENDING.is_symlink() else None
+    if pending is not None and ({k:v for k,v in pending.items() if k!="client_secret"}!={k:v for k,v in cfg.items() if k!="client_secret"} or pending["client_secret"]==cfg["client_secret"]): raise Failure("ROTATION_PROFILE_MISMATCH")
+    old_ok=credential_matches(public,cfg)
+    if pending and credential_matches(public,pending) and not old_ok:
+        if read_config()!=cfg or at(ROTATION_PENDING)!=pending: raise Failure("LOCAL_CONFIG_CHANGED")
+        os.replace(ROTATION_PENDING,CONFIG)
+        return read_config()
+    if not old_ok: raise Failure("CURRENT_OAUTH_SECRET_NOT_VERIFIED")
+    if pending is None:
+        pending=dict(cfg,client_secret=secrets.token_hex(32))
+        at(ROTATION_PENDING,pending)
+    if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
+    data,kind=multipart(pending,dbid)
+    admin.api("PUT",root+"/workers/scripts/"+name,data,kind)
+    for i in range(5):
+        try:
+            if credential_matches(public,pending) and not credential_matches(public,cfg) and status(public,pending)["matches"]:
+                if read_config()!=cfg or at(ROTATION_PENDING)!=pending: raise Failure("LOCAL_CONFIG_CHANGED")
+                os.replace(ROTATION_PENDING,CONFIG)
+                return read_config()
+        except Failure: pass
+        if i<4: time.sleep(2)
+    raise Failure("SECRET_ROTATION_SUBMITTED_NOT_VERIFIED")
+
 def install(client,account,cfg):
     if not re.fullmatch(r"[0-9A-Fa-f]{32}",account): raise Failure("INVALID_ACCOUNT_ID")
     if not isinstance(client.token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,256}",client.token): raise Failure("INVALID_API_TOKEN_FORMAT")
-    if PENDING.exists() or PENDING.is_symlink() or REPAIR_PENDING.exists() or REPAIR_PENDING.is_symlink(): raise Failure("PRIOR_RENEWAL_PENDING")
+    if any(p.exists() or p.is_symlink() for p in (PENDING,REPAIR_PENDING,ROTATION_PENDING)): raise Failure("PRIOR_RENEWAL_PENDING")
     root="/accounts/"+account
     name,sub,_=urlsplit(cfg["base"]).hostname.split(".",2)
     if client.api("GET",root+"/workers/subdomain").get("subdomain")!=sub: raise Failure("ACCOUNT_SUBDOMAIN_MISMATCH")
@@ -179,19 +293,20 @@ def install(client,account,cfg):
     result=client.api("POST",path,{"sql":"SELECT marker,hash FROM gateway_marker JOIN pairing ON pairing.id=gateway_marker.id WHERE gateway_marker.id=1"})
     if not isinstance(result,list) or len(result)!=1 or not result[0].get("success") or result[0].get("results")!=[{"marker":MARKER,"hash":digest(cfg["pair"])}]: raise Failure("DATABASE_PROOF_OR_PAIR_MISMATCH")
     public=Client(None)
-    http,body=public.request("GET",cfg["base"]+"/health")
-    if http!=200 or body!={"ok":True,"marker":MARKER}: raise Failure("PROOF_HEALTH_NOT_VERIFIED")
-    http,body=public.request("POST",cfg["base"]+"/device/poll",cfg["device_key"],{"verify":True})
-    if http!=400 or body!={"error":"invalid_request"}: raise Failure("DEVICE_KEY_NOT_VERIFIED")
-    form=urlencode({"client_id":"mca-owner","client_secret":cfg["client_secret"],"grant_type":"mca_credential_probe"}).encode()
-    http,body=public.request("POST",cfg["base"]+"/token",data=form,content_type="application/x-www-form-urlencoded")
-    if http!=400 or body!={"error":"unsupported_grant_type"}: raise Failure("CURRENT_OAUTH_SECRET_NOT_VERIFIED")
+    check_identity(public,cfg)
     try:
         existing=status(public,cfg)
-        if existing["matches"]: return existing
-        raise Failure("PAIR_HASH_MISMATCH")
+        if not existing["matches"]: raise Failure("PAIR_HASH_MISMATCH")
     except Failure as exc:
         if str(exc)!="GATEWAY_UPGRADE_REQUIRED": raise
+    try:
+        management(public,cfg)
+        return status(public,cfg)
+    except Failure as exc:
+        if str(exc)!="DASHBOARD_UPGRADE_REQUIRED": raise
+    # Only the existing verified D1 receives the bounded additive migration.
+    query(client,root,dbid,CREATE_POLICY)
+    query(client,root,dbid,"INSERT OR IGNORE INTO gateway_policy(id) VALUES(1)")
     if read_config()!=cfg: raise Failure("LOCAL_CONFIG_CHANGED")
     data,kind=multipart(cfg,dbid)
     client.api("PUT",root+"/workers/scripts/"+name,data,kind)
@@ -200,6 +315,7 @@ def install(client,account,cfg):
         try:
             result=status(public,cfg)
             if result["matches"]:
+                management(public,cfg)
                 http,_=public.request("POST",cfg["base"]+"/device/pair/status",None,{"hash":digest(cfg["pair"])})
                 if http==401: return result
         except Failure: pass
@@ -207,28 +323,55 @@ def install(client,account,cfg):
     raise Failure("UPGRADE_SUBMITTED_NOT_VERIFIED")
 
 def main():
+    global TIMEOUT
     fd=None
     try:
         action=json.loads(sys.stdin.readline(8193))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret"): raise Failure("INVALID_ACTION")
+        TIMEOUT=action.get("timeout",20)
+        if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
         info=os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_nlink!=1: raise Failure("UNSAFE_LOCK")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        cfg=read_config()
         client=Client(None)
-        if mode=="install":
+        cfg=import_profile(client,action.get("profile")) if mode=="import" else read_config()
+        if mode=="rotate_secret":
             admin=Client(action.pop("token",None))
-            try: install(admin,action.get("account",""),cfg)
+            try: cfg=rotate_secret(admin,action.get("account",""),cfg)
             finally: admin.token=None
-            mode="status"
-        cfg,state=check(client,cfg,mode)
-        out={"ok":True,"state":state["state"],"seconds":state["seconds"],"mcp_url":cfg["base"]+"/mcp","client_id":"mca-owner","client_secret":cfg["client_secret"],"pair":cfg["pair"] if state["state"]=="available" else ""}
+            out={"ok":True,**local_info(cfg)}
+        elif ROTATION_PENDING.exists() or ROTATION_PENDING.is_symlink():
+            raise Failure("CLIENT_ROTATION_PENDING")
+        elif mode=="local" or mode=="import":
+            out={"ok":True,**local_info(cfg)}
+        elif mode=="probe":
+            out={"ok":True,"acknowledged":probe_once(client,cfg)}
+        elif mode in ("inspect","settings","revoke"):
+            cfg,state=check(client,cfg,"status")
+            if mode=="settings":
+                payload=action.get("settings")
+                if not valid_policy(payload): raise Failure("INVALID_SETTINGS")
+                managed=management(client,cfg,"settings",payload)
+            elif mode=="revoke":
+                if action.get("confirm")!="REVOKE": raise Failure("CONFIRMATION_REQUIRED")
+                managed=management(client,cfg,"revoke",{"confirm":"REVOKE"})
+            else: managed=management(client,cfg)
+            state=status(client,cfg)
+            out={"ok":True,**local_info(cfg),**managed,"state":state["state"],"seconds":state["seconds"]}
+        else:
+            if mode=="install":
+                admin=Client(action.pop("token",None))
+                try: install(admin,action.get("account",""),cfg)
+                finally: admin.token=None
+                mode="status"
+            cfg,state=check(client,cfg,mode)
+            out={"ok":True,"state":state["state"],"seconds":state["seconds"],**local_info(cfg),"client_secret":cfg["client_secret"],"pair":cfg["pair"] if state["state"]=="available" else ""}
     except Failure as exc: out={"ok":False,"error":str(exc)}
     except (OSError,ValueError,KeyError,TypeError,AttributeError): out={"ok":False,"error":"LOCAL_OR_NETWORK_ERROR"}
     finally:
         if fd is not None: os.close(fd)
-    # Only the secure native activity reads this private pipe; never log content.
+    # A private pipe only. Diagnostic output excludes all credentials.
     print(json.dumps(out))
 if __name__=="__main__": main()

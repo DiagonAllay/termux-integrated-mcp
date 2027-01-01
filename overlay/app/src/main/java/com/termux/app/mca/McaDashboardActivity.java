@@ -1,0 +1,317 @@
+package com.termux.app.mca;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.Typeface;
+import android.os.*;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+
+/** Local dashboard. Cloud proof and temporary tunnel remain separate. */
+public final class McaDashboardActivity extends Activity {
+    private static final int BG=0xff101721,FG=0xffeef4fa,MUTED=0xffaebdce,ACCENT=0xff77dfba, PANEL=0xff213243;
+    private static final ExecutorService QUEUE=Executors.newSingleThreadExecutor();
+    private static final int EXPORT=4601,IMPORT=4602;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private McaSettings config;
+    private LinearLayout body;
+    private ScrollView scroll;
+    private TextView live,operation;
+    private String page="home";
+    private JSONObject profile,managed;
+    private boolean busy,active;
+    private int generation;
+    private AlertDialog privateDialog;
+    private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();ui.postDelayed(this,1500);}};
+    @Override public void onCreate(Bundle s){
+        super.onCreate(s);
+        config=new McaSettings(this);
+        // No secret entry can appear in a screenshot or recents preview.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if(Build.VERSION.SDK_INT>=29)getWindow().getDecorView().setForceDarkAllowed(false);
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        scroll=new ScrollView(this);scroll.setBackgroundColor(BG);
+        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(12),dp(18),dp(24));
+        scroll.addView(body);setContentView(scroll);show("home");
+    }
+    private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density);}
+    private TextView text(String value,int size,int color){
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(6),0,dp(7));body.addView(t);return t;
+    }
+    private void note(String msg){text(msg,14,MUTED);}
+    private void title(String msg){TextView t=text(msg,24,FG);t.setTypeface(null,Typeface.BOLD);}
+    private Button button(String name,Runnable fn){
+        Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextColor(FG);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setMinHeight(dp(48));b.setOnClickListener(v->fn.run());body.addView(b);return b;
+    }
+    private void row(String name,String desc,String target){button(name,()->show(target));note(desc);}
+    private void field(String label,String value){text(label,13,MUTED);text(value,16,FG);}
+    private void opt(String name,String key,boolean enabled){
+        Switch sw=new Switch(this);sw.setPadding(0,dp(8),0,dp(8));sw.setText(name);sw.setTextColor(FG);sw.setChecked(config.bool(key));sw.setEnabled(enabled);body.addView(sw);
+        sw.setOnCheckedChangeListener((v,checked)->{
+            if(("boot".equals(key)||"background_renew".equals(key))&&checked){
+                new AlertDialog.Builder(this).setTitle(name).setMessage("Only the harmless proof listener is affected. No automatic arming, command approval or unrestricted device access.")
+                    .setPositiveButton("Enable",(d,w)->config.p.edit().putBoolean(key,true).apply())
+                    .setNegativeButton("Cancel",(d,w)->sw.setChecked(false)).setOnCancelListener(d->sw.setChecked(false)).show();
+            }else config.p.edit().putBoolean(key,checked).apply();
+            if("advanced".equals(key)){show(page);}
+        });
+    }
+    private Spinner selector(String label,String[] names,int selected){
+        text(label,15,FG);Spinner sp=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,names){
+            @Override public View getView(int pos,View convert,android.view.ViewGroup parent){View v=super.getView(pos,convert,parent);if(v instanceof TextView)((TextView)v).setTextColor(FG);return v;}
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);sp.setAdapter(adapter);sp.setSelection(Math.max(0,selected),false);
+        sp.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));body.addView(sp);return sp;
+    }
+    private void numbers(String label,String key,String unit,boolean enabled){
+        int[] values=McaSettings.INTS.get(key);String[] labels=new String[values.length];int selected=0;
+        for(int i=0;i<values.length;i++){labels[i]=values[i]+" "+unit;if(values[i]==config.number(key))selected=i;}
+        Spinner sp=selector(label,labels,selected);sp.setEnabled(enabled);
+        sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(enabled)config.p.edit().putInt(key,values[i]).apply();}});
+    }
+    private boolean tunnelActive(){
+        try{String s=new JSONObject(McaService.state).optString("status");return Arrays.asList("ready","connecting","starting","installing","setup").contains(s);}catch(Exception e){return true;}
+    }
+    private void updateLive(){
+        if(live!=null){
+            String tunnel="Stopped";
+            try{JSONObject s=new JSONObject(McaService.state);tunnel=s.optString("status","stopped")+" · "+s.optInt("tools",0)+" listed tools";}catch(Exception ignored){}
+            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nTemporary tunnel: "+tunnel);
+        }
+    }
+    private void show(String target){
+        generation++;page=target;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;
+        if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
+        switch(target){
+            case "home":
+                title("Termux MCA · V4.6");note("Local management · cloud proof and temporary tunnel remain separate");
+                live=text("",16,ACCENT);updateLive();
+                button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
+                button("Stop phone proof listener",()->{McaProofService.stop(this);updateLive();});
+                opt("Advanced settings", "advanced",true);
+                row("Gateway & connection profile","Existing Cloudflare Worker, D1 and local profile","gateway");
+                row("OAuth & pairing","Private connection details, renewal controls","oauth");
+                row("Connection & service","Proof listener, reconnect and background preferences","service");
+                row("Network","Connection policy and retry settings","network");
+                row("Tools & permissions","Temporary tunnel restrictions and local arm lease","tools");
+                row("Security & gateway policy","Server lifetimes, access revocation and proof permission","policy");
+                row("Diagnostics","Safe connection evidence and recent events","diag");
+                row("Backup & maintenance","Export local preferences; restore; gateway upgrade","backup");
+                button("Original temporary tunnel controls",()->startActivity(new Intent(this,McaActivity.class)));
+                button("Return to Termux terminal",this::finish);
+                break;
+            case "gateway":
+                title("Gateway & profile");
+                if(profile==null){note("Read your existing private proof profile. Credentials are not displayed.");}
+                else if(profile.optBoolean("ok")){
+                    field("Configured MCP endpoint",profile.optString("mcp_url"));button("Copy endpoint",()->copy(profile.optString("mcp_url")));
+                    field("Worker",profile.optString("worker"));field("D1 name (expected)",profile.optString("database"));
+                    note("Worker and database identity are checked during authenticated upgrade. A local filename is not proof of live connection.");
+                }else note("Profile: "+McaLogs.safe(profile.optString("error")));
+                button("Read configured profile",()->request("local",null,r->{profile=r;show("gateway");}));
+                text("Cloudflare account ID",15,FG);
+                EditText account=new EditText(this);account.setTextColor(FG);account.setHintTextColor(MUTED);account.setHint("32 hexadecimal characters");account.setSingleLine(true);account.setSaveEnabled(false);account.setText(config.account());body.addView(account);
+                button("Save account ID",()->{String s=account.getText().toString().trim();if(s.isEmpty()||s.matches("[0-9A-Fa-f]{32}")){config.p.edit().putString("account",s).apply();toast("Saved locally");}else toast("Invalid account ID");});
+                button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                if(config.bool("advanced")){note("Recovery: replace the local profile only with complete credentials for an existing owner-controlled proof gateway. The helper verifies identity and pairing hash before replacement.");
+                    button("Import verified gateway credentials",this::importProfile);}
+                break;
+            case "oauth":
+                title("OAuth & pairing");button("Pairing code, countdown and private credentials",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                opt("Auto-renew expired unused codes","auto",true);
+                numbers("Pairing status check interval","pair_poll","sec",true);
+                note("Used or locked codes require manual renewal. Background renew checks run only if the proof listener is active and enabled in Connection & service.");
+                field("Client ID","mca-owner");button("Copy client ID",()->copy("mca-owner"));
+                field("Scope","mca.probe");button("Copy scope",()->copy("mca.probe"));
+                if(profile!=null&&profile.optBoolean("ok")){
+                    field("Authorization endpoint",profile.optString("authorize"));
+                    button("Copy authorization URL",()->copy(profile.optString("authorize")));
+                    field("Token endpoint",profile.optString("token_url"));
+                    button("Copy token URL",()->copy(profile.optString("token_url")));
+                }else button("Read discovered endpoint configuration",()->request("local",null,r->{profile=r;show("oauth");}));
+                field("Callback","https://chatgpt.com/connector_platform_oauth_redirect");
+                button("Copy callback",()->copy("https://chatgpt.com/connector_platform_oauth_redirect"));
+                field("Client authentication","client_secret_post / client_secret_basic · PKCE S256");
+                note("Client identity, scope, redirect and HTTPS paths are pinned; edit only through a verified profile rather than sending credentials to an arbitrary URL.");
+                button("Configure server lifetimes",()->show("policy"));
+                if(config.bool("advanced"))button("Rotate OAuth client secret / recover pending rotation",this::rotateSecret);
+                break;
+            case "service":
+                title("Connection & service");live=text("",16,ACCENT);updateLive();
+                button("Start foreground proof listener",()->{McaProofService.start(this);updateLive();});
+                button("Stop foreground proof listener",()->{McaProofService.stop(this);updateLive();});
+                opt("Automatically retry proof connection","reconnect",true);
+                opt("Start proof listener after device boot","boot",true);
+                opt("Renew expired unused codes in background","background_renew",true);
+                numbers("Phone proof polling interval","proof_poll","sec",true);
+                note("Only a random mobile_ping challenge can be acknowledged. A persistent notification is required. Android or the phone vendor may stop the service when background execution is restricted.");
+                button("Android notification settings",()->{Intent i=new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());try{startActivity(i);}catch(Exception ignored){toast("Open Android app settings");}});
+                button("Original temporary tunnel controls",()->startActivity(new Intent(this,McaActivity.class)));
+                break;
+            case "network":
+                title("Network & connectivity");live=text("",16,ACCENT);updateLive();
+                String[] networks={"any","wifi","cellular"};String[] labels={"Any eligible network","Wi-Fi only","Mobile data only"};int selected=Arrays.asList(networks).indexOf(config.network());
+                Spinner n=selector("Cloud gateway requests",labels,selected);n.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){config.p.edit().putString("network",networks[i]).apply();}});
+                opt("Retry after network becomes available","reconnect",true);
+                numbers("Retry interval","retry","sec",true);
+                numbers("HTTPS request timeout","timeout","sec",true);
+                note("The app checks the active Android network before each gateway helper operation. This is not a network firewall; the OS can change routes during an in-flight operation. The separate temporary tunnel retains its existing networking.");
+                button("Check gateway now",()->request("inspect",null,r->{managed=r;show("diag");}));
+                break;
+            case "tools":
+                title("Temporary tunnel tool permissions");
+                boolean editable=!tunnelActive();
+                note("Changes affect the next temporary tunnel session, not the cloud gateway. The cloud gateway still exposes mobile_ping only. Stop the temporary tunnel before editing.");
+                if(!editable)button("Stop and disarm temporary tunnel",()->startService(new Intent(this,McaService.class).setAction("stop")));
+                if(!editable)button("Refresh edit availability",()->show("tools"));
+                numbers("Local arm duration","arm","min",editable);
+                opt("Restrict temporary tunnel to read-only tools","readonly",editable);
+                note("Local arming is required where existing tools require it. Exact command requests still need separate interactive approval in Termux. The dashboard cannot disable these safeguards.");
+                if(config.bool("advanced")){
+                    for(String tool:McaSettings.TOOLS){
+                        Switch s=new Switch(this);s.setText(tool.replace('_',' '));s.setTextColor(FG);s.setPadding(0,dp(4),0,dp(4));s.setChecked(config.tool(tool));s.setEnabled(editable);body.addView(s);
+                        s.setOnCheckedChangeListener((v,b)->{if(!tunnelActive())config.p.edit().putBoolean("tool_"+tool,b).apply();else{v.setEnabled(false);toast("Stop tunnel first");}});
+                    }
+                }else button("Show individual tools",()->{config.p.edit().putBoolean("advanced",true).apply();show("tools");});
+                break;
+            case "policy":
+                title("Security & gateway policy");
+                note("Server settings are authenticated with the existing device key. New lifetimes apply to future codes and tokens only. Existing tokens are unchanged unless explicitly revoked.");
+                button("Load current server settings",()->request("inspect",null,r->{managed=r;show("policy");}));
+                if(managed!=null&&managed.optBoolean("ok")){
+                    JSONObject s=managed.optJSONObject("settings");
+                    if(s!=null){field("Server revision",Integer.toString(s.optInt("revision")));Map<String,Spinner> controls=new LinkedHashMap<>();
+                        controls.put("pair_seconds",serverOption("New pairing code validity",new int[]{900,1800,3600,7200},s.optInt("pair_seconds"),60,"min"));
+                        controls.put("access_seconds",serverOption("Access token validity",new int[]{300,900,1800},s.optInt("access_seconds"),60,"min"));
+                        if(config.bool("advanced")){
+                            controls.put("refresh_seconds",serverOption("Refresh token validity",new int[]{3600,21600,43200,86400},s.optInt("refresh_seconds"),3600,"hr"));
+                            controls.put("code_seconds",serverOption("Authorization code validity",new int[]{90,180,300},s.optInt("code_seconds"),1,"sec"));
+                        }
+                        Switch permit=new Switch(this);permit.setTextColor(FG);permit.setText("Allow harmless cloud phone probe");permit.setChecked(s.optInt("probe_enabled")==1);body.addView(permit);
+                        button("Apply server settings",()->{
+                            try{JSONObject data=new JSONObject(s.toString());for(Map.Entry<String,Spinner> e:controls.entrySet())data.put(e.getKey(),((Integer[])e.getValue().getTag())[e.getValue().getSelectedItemPosition()]);
+                                data.put("probe_enabled",permit.isChecked()?1:0);
+                                new AlertDialog.Builder(this).setTitle("Apply verified gateway settings?").setMessage("Changes only future expiry settings and proof availability on your existing D1. Does not enable additional device tools.")
+                                    .setPositiveButton("Apply",(d,w)->request("settings",json("settings",data),r->{managed=r;show("policy");})).setNegativeButton("Cancel",null).show();
+                            }catch(Exception ignored){toast("Invalid selection");}
+                        });
+                        button("Revoke gateway OAuth sessions",()->new AlertDialog.Builder(this).setTitle("Disconnect existing OAuth sessions?")
+                            .setMessage("Invalidates stored access/refresh tokens, authorization codes, pending grants and current pairing code. You will need a new pairing code and may need to reconnect the plugin.")
+                            .setPositiveButton("Revoke",(d,w)->request("revoke",json("confirm","REVOKE"),r->{managed=r;show("policy");})).setNegativeButton("Cancel",null).show());
+                    }
+                }else if(managed!=null)note("Not verified: "+McaLogs.safe(managed.optString("error")));
+                button("Enable / upgrade dashboard gateway endpoint",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                note("TLS, exact callback, PKCE, single-use pairing, device-key authentication and manual local command approval cannot be disabled.");
+                break;
+            case "diag":
+                title("Diagnostics");live=text("",16,ACCENT);updateLive();
+                button("Run authenticated gateway status check",()->request("inspect",null,r->{managed=r;show("diag");}));
+                if(managed!=null&&managed.optBoolean("ok")){
+                    field("Gateway","Authenticated · "+managed.optString("state"));
+                    JSONObject counts=managed.optJSONObject("counts");if(counts!=null){field("Active OAuth state","Access: "+counts.optInt("access")+" · Refresh: "+counts.optInt("refresh")+"\nRequests: "+counts.optInt("requests")+" · Codes: "+counts.optInt("codes"));}
+                    JSONObject events=managed.optJSONObject("events");if(events!=null){text("Gateway event counts",18,FG);for(Iterator<String> it=events.keys();it.hasNext();){String k=it.next();JSONObject e=events.optJSONObject(k);if(e!=null)field(k,e.optInt("count")+" · "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US).format(new Date(e.optLong("last_seen")*1000L)));}}
+                }else if(managed!=null)note("Gateway: "+McaLogs.safe(managed.optString("error")));
+                String log=McaLogs.read(this);text("Recent local events",18,FG);note(log.isEmpty()?"No local events yet.":log);
+                button("Copy redacted diagnostic report",()->copy(report()));
+                button("Clear local event history",()->new AlertDialog.Builder(this).setTitle("Clear local event history?").setPositiveButton("Clear",(d,w)->{McaLogs.clear(this);show("diag");}).setNegativeButton("Cancel",null).show());
+                note("No raw OAuth request URLs, credentials, command arguments or outputs are logged here.");
+                break;
+            case "backup":
+                title("Backup & maintenance");
+                note("Export and restore non-secret device preferences only. No gateway credentials, Cloudflare token, server policy, command output or account ID is included.");
+                button("Export local settings",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"MCA-local-settings.json");startActivityForResult(i,EXPORT);});
+                button("Import local settings",()->{if(tunnelActive()||McaProofService.running){toast("Stop both services before restoring");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);});
+                button("Restore local defaults",()->new AlertDialog.Builder(this).setTitle("Reset local dashboard settings?").setMessage("Stops are required first. Gateway credentials and server policy are retained. Background and boot switches are reset.")
+                    .setPositiveButton("Reset",(d,w)->{if(tunnelActive()||McaProofService.running){toast("Stop both services first");return;}config.p.edit().clear().putBoolean("migrated_v45",true).apply();show("backup");}).setNegativeButton("Cancel",null).show());
+                button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                if(config.bool("advanced"))button("Import verified gateway profile",this::importProfile);
+                note("Termux files, existing APK data and original private gateway configuration are not deleted.");
+                break;
+        }
+        operation=text(busy?"Working…":"",14,ACCENT);
+    }
+    private Spinner serverOption(String name,int[] values,int selected,int divisor,String units){
+        Integer[] boxed=new Integer[values.length];String[] labels=new String[values.length];int pos=0;
+        for(int i=0;i<values.length;i++){boxed[i]=values[i];labels[i]=(values[i]/divisor)+" "+units;if(values[i]==selected)pos=i;}
+        Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
+    }
+    private String report(){
+        String out="MCA V4.6\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
+        else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
+        return out+McaLogs.read(this);
+    }
+    private JSONObject json(String key,Object value){try{return new JSONObject().put(key,value);}catch(Exception e){return new JSONObject();}}
+    private void request(String mode,JSONObject extra,Consumer<JSONObject> done){
+        if(busy){toast("Another gateway operation is running");return;}
+        busy=true;if(operation!=null)operation.setText("Working · "+mode+"…");int g=generation;
+        final JSONObject input=extra==null?new JSONObject():extra;try{input.put("mode",mode);}catch(Exception ignored){}
+        QUEUE.execute(()->{JSONObject answer;try{answer=McaGatewayClient.execute(this,input);}catch(Exception e){answer=McaGatewayClient.error("LOCAL_HELPER_FAILED");}
+            input.remove("profile");input.remove("token");final JSONObject result=answer;
+            McaLogs.add(this,"Gateway "+mode+" · "+(result.optBoolean("ok")?"OK":McaLogs.safe(result.optString("error"))));
+            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;if(operation!=null)operation.setText(result.optBoolean("ok")?"Verified":"Not verified · "+McaLogs.safe(result.optString("error")));if(g==generation)done.accept(result);});
+        });
+    }
+    private void rotateSecret(){
+        if(tunnelActive()||McaProofService.running){toast("Stop both services before rotating credentials");return;}
+        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(16),0,dp(16),0);
+        EditText account=new EditText(this),token=new EditText(this);
+        account.setSingleLine(true);account.setSaveEnabled(false);account.setHint("Cloudflare account ID");account.setText(config.account());
+        token.setSingleLine(true);token.setSaveEnabled(false);token.setHint("Cloudflare API token");token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        f.addView(account);f.addView(token);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Rotate OAuth client secret")
+            .setMessage("Updates only your existing verified proof Worker. You must update the ChatGPT OAuth client secret afterward. Current OAuth tokens are NOT revoked by rotation; use the separate revoke control if needed. The API token is not stored.")
+            .setView(f).setPositiveButton("Rotate / recover",(x,w)->{try{
+                String id=account.getText().toString().trim();if(id.matches("[0-9A-Fa-f]{32}"))config.p.edit().putString("account",id).apply();
+                JSONObject input=new JSONObject().put("account",id).put("token",token.getText().toString().trim());
+                token.setText("");account.setText("");request("rotate_secret",input,r->{profile=r;managed=null;show("oauth");toast(r.optBoolean("ok")?"New secret verified; copy it from pairing":"Rotation not verified; check diagnostics");});
+            }catch(Exception ignored){}}).setNegativeButton("Cancel",null).create();
+        if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
+        d.setOnDismissListener(x->{token.setText("");account.setText("");privateDialog=null;});d.show();
+    }
+    private void importProfile(){
+        if(tunnelActive()||McaProofService.running){toast("Stop both services before changing profile");return;}
+        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(16),0,dp(16),0);
+        String[] hints={"Existing Worker HTTPS base","OAuth client secret (64 hex)","Device key (64 hex)","Current pairing code (64 hex)"};EditText[] fields=new EditText[hints.length];
+        for(int i=0;i<hints.length;i++){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hints[i]);e.setSaveEnabled(false);if(i>0)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);f.addView(e);fields[i]=e;}
+        if(profile!=null&&profile.optBoolean("ok"))fields[0].setText(profile.optString("base"));
+        ScrollView sc=new ScrollView(this);sc.addView(f);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Verify and replace local profile").setMessage("Only enter credentials for your own existing proof Worker. The supplied credentials are sent to that HTTPS host for verification; previous credentials are never forwarded.")
+            .setView(sc).setPositiveButton("Verify & replace",(x,w)->{
+                JSONObject p=new JSONObject();String[] keys={"base","client_secret","device_key","pair"};
+                try{for(int i=0;i<keys.length;i++){p.put(keys[i],fields[i].getText().toString().trim());fields[i].setText("");}request("import",json("profile",p),r->{profile=r;managed=null;show("gateway");});}catch(Exception ignored){}
+            }).setNegativeButton("Cancel",null).create();
+        if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
+        d.setOnDismissListener(x->{for(EditText e:fields)e.setText("");privateDialog=null;});d.show();
+    }
+    private void copy(String value){
+        if(value==null||value.isEmpty())return;
+        ClipboardManager c=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(c==null)return;ClipData clip=ClipData.newPlainText("MCA configuration",value);
+        PersistableBundle extras=new PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);c.setPrimaryClip(clip);toast("Copied");
+    }
+    private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        try{
+            if(request==EXPORT){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(config.snapshot().toString(2).getBytes(StandardCharsets.UTF_8));}toast("Non-secret settings exported");}
+            else if(request==IMPORT){
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(InputStream in=getContentResolver().openInputStream(data.getData())){if(in==null)throw new IOException();byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){if(bytes.size()+n>16384)throw new IOException();bytes.write(b,0,n);}}
+                JSONObject settings=new JSONObject(new String(bytes.toByteArray(),StandardCharsets.UTF_8));
+                new AlertDialog.Builder(this).setTitle("Restore local settings?").setMessage("Applies only validated local preferences. Boot and background renewal remain disabled until explicitly enabled again.")
+                    .setPositiveButton("Restore",(d,w)->{try{if(tunnelActive()||McaProofService.running)throw new IOException();config.restore(settings);toast("Settings restored");show("backup");}catch(Exception e){toast("Restore not applied");}}).setNegativeButton("Cancel",null).show();
+            }
+        }catch(Exception e){toast("File operation not verified");}
+    }
+    @Override protected void onResume(){super.onResume();active=true;ui.post(tick);}
+    @Override protected void onPause(){active=false;ui.removeCallbacks(tick);if(privateDialog!=null)privateDialog.dismiss();super.onPause();}
+    @Override public void onBackPressed(){if(!"home".equals(page))show("home");else super.onBackPressed();}
+}

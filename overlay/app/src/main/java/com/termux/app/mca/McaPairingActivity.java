@@ -21,6 +21,7 @@ public final class McaPairingActivity extends Activity {
     private Button refresh,renew,setup,copyPair,copyUrl,copySecret,reveal;
     private Switch automatic;
     private JSONObject current;
+    private McaSettings settings;
     private boolean active,busy,shown;
     private long expiresAt;
     private AlertDialog setupDialog;
@@ -39,10 +40,12 @@ public final class McaPairingActivity extends Activity {
     private final Runnable poll=new Runnable(){public void run(){
         if(!active)return;
         if(!busy)request(automatic.isChecked()?"auto":"status",null);
-        ui.postDelayed(this,30000);
+        ui.postDelayed(this,settings.number("pair_poll")*1000L);
     }};
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        settings=new McaSettings(this);
+
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(0xff121820);getWindow().setNavigationBarColor(0xff121820);
         if(Build.VERSION.SDK_INT>=29)getWindow().getDecorView().setForceDarkAllowed(false);
@@ -62,14 +65,14 @@ public final class McaPairingActivity extends Activity {
         reveal=button("Show / hide code",()->{shown=!shown;render();});
         copyPair=button("Copy pairing code",()->copy("pair"));
         automatic=new Switch(this);automatic.setText("Automatically renew expired unused codes");automatic.setTextColor(0xffeef2f7);
-        automatic.setChecked(getPreferences(MODE_PRIVATE).getBoolean("auto",true));body.addView(automatic);
-        automatic.setOnCheckedChangeListener((v,checked)->{getPreferences(MODE_PRIVATE).edit().putBoolean("auto",checked).apply();if(active&&!busy)request(checked?"auto":"status",null);});
-        label("Auto-renew checks while this screen is open and again when you return. Used or locked codes require you to renew manually. No background renewal or administrator token storage.",14);
+        automatic.setChecked(settings.bool("auto"));body.addView(automatic);
+        automatic.setOnCheckedChangeListener((v,checked)->{settings.p.edit().putBoolean("auto",checked).apply();if(active&&!busy)request(checked?"auto":"status",null);});
+        label("Auto-renew checks while this screen is open and again when you return. Used or locked codes require you to renew manually. Optional background renewal is managed from the dashboard. No administrator token storage.",14);
         renew=button("Renew pairing code now",()->new AlertDialog.Builder(this).setTitle("Generate a new code?")
           .setMessage("The previous code will stop working. Existing OAuth tokens, client secret, Worker and D1 stay unchanged.")
           .setPositiveButton("Renew",(d,w)->request("manual",null)).setNegativeButton("Cancel",null).show());
         refresh=button("Check gateway status",()->request(automatic.isChecked()?"auto":"status",null));
-        setup=button("Enable pairing management (one-time)",this::showSetup);
+        setup=button("Enable / upgrade existing gateway",this::showSetup);
         label("If not enabled yet, enter your Cloudflare account ID and existing API token once. The token is used only for the existing proof Worker upgrade, then discarded.",14);
         button("Back to MCP controls",this::finish);
         render();
@@ -95,7 +98,7 @@ public final class McaPairingActivity extends Activity {
         LinearLayout fields=new LinearLayout(this);fields.setOrientation(LinearLayout.VERTICAL);
         int p=(int)(16*getResources().getDisplayMetrics().density);fields.setPadding(p,0,p,0);
         EditText account=new EditText(this),token=new EditText(this);
-        account.setHint("Cloudflare account ID");account.setSingleLine(true);account.setSaveEnabled(false);
+        account.setHint("Cloudflare account ID");account.setText(settings.account());account.setSingleLine(true);account.setSaveEnabled(false);
         token.setHint("Cloudflare API token");token.setSingleLine(true);token.setSaveEnabled(false);
         token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         fields.addView(account);fields.addView(token);
@@ -104,6 +107,7 @@ public final class McaPairingActivity extends Activity {
             .setView(fields).setPositiveButton("Verify & upgrade",(x,w)->{
                 try{
                     JSONObject input=new JSONObject().put("account",account.getText().toString().trim()).put("token",token.getText().toString().trim());
+                    if(account.getText().toString().trim().matches("[0-9A-Fa-f]{32}"))settings.p.edit().putString("account",account.getText().toString().trim()).apply();
                     token.setText("");account.setText("");request("install",input);
                 }catch(Exception ignored){}
             }).setNegativeButton("Cancel",null).create();
@@ -120,7 +124,7 @@ public final class McaPairingActivity extends Activity {
             JSONObject result;
             try{result=execute(input);}catch(Exception e){
                 result=new JSONObject();try{result.put("ok",false).put("error","LOCAL_HELPER_FAILED");}catch(Exception ignored){}
-            }
+            }finally{input.remove("token");input.remove("account");}
             final JSONObject answer=result;
             ui.post(()->{
                 busy=false;if(isFinishing()||isDestroyed()||!active)return;
@@ -129,33 +133,7 @@ public final class McaPairingActivity extends Activity {
         });
     }
     private JSONObject execute(JSONObject input)throws Exception{
-        File files=getFilesDir(),home=new File(files,"home"),prefix=new File(files,"usr"),dir=new File(files,"mca-pairing");
-        File python=new File(prefix,"bin/python");
-        if(!python.isFile())return new JSONObject().put("ok",false).put("error","PYTHON_REQUIRED");
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
-        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs"}){
-            File temp=File.createTempFile("pair-",".tmp",dir);
-            try(InputStream in=getAssets().open("mca/"+name);OutputStream out=new FileOutputStream(temp)){
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
-            }
-            if(!temp.renameTo(new File(dir,name))){temp.delete();throw new IOException();}
-        }
-        ProcessBuilder pb=new ProcessBuilder(python.getPath(),"-I",new File(dir,"gateway_pair.py").getPath()).directory(home);
-        pb.redirectError(new File("/dev/null"));
-        Map<String,String> env=pb.environment();
-        env.put("HOME",home.getPath());env.put("PREFIX",prefix.getPath());env.put("PATH",new File(prefix,"bin").getPath()+":/system/bin");env.put("TMPDIR",new File(prefix,"tmp").getPath());
-        env.remove("PYTHONHOME");env.remove("PYTHONPATH");env.remove("PYTHONSTARTUP");
-        File preload=new File(prefix,"lib/libtermux-exec.so");if(preload.isFile())env.put("LD_PRELOAD",preload.getPath());
-        java.lang.Process proc=pb.start();
-        try{
-            try(OutputStream out=proc.getOutputStream()){out.write((input.toString()+"\n").getBytes(StandardCharsets.UTF_8));}
-            finally{input.remove("token");input.remove("account");}
-            if(!proc.waitFor(180,TimeUnit.SECONDS)){proc.destroyForcibly();throw new IOException();}
-            byte[] b=new byte[4096];int n;ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-            try(InputStream in=proc.getInputStream()){while((n=in.read(b))!=-1){if(bytes.size()+n>8192)throw new IOException();bytes.write(b,0,n);}}
-            if(proc.exitValue()!=0)throw new IOException();
-            return new JSONObject(new String(bytes.toByteArray(),StandardCharsets.UTF_8));
-        }finally{proc.destroy();}
+        return McaGatewayClient.execute(this,input);
     }
     private void render(){
         boolean ok=current!=null&&current.optBoolean("ok"),ready=ok&&"available".equals(current.optString("state"))&&SystemClock.elapsedRealtime()<expiresAt;
@@ -170,7 +148,7 @@ public final class McaPairingActivity extends Activity {
         code.setText(ready?(shown?current.optString("pair"):"••••••••••••••••"):"No available code");
         copyPair.setEnabled(ready&&!busy);reveal.setEnabled(ready&&!busy);copyUrl.setEnabled(ok&&!busy);copySecret.setEnabled(ok&&!busy);
         refresh.setEnabled(!busy);renew.setEnabled(ok&&!busy);
-        setup.setEnabled(!busy&&!ok);automatic.setEnabled(!busy);
+        setup.setEnabled(!busy);automatic.setEnabled(!busy);
     }
     @Override protected void onResume(){super.onResume();active=true;ui.post(tick);ui.post(poll);}
     @Override protected void onPause(){active=false;ui.removeCallbacks(tick);ui.removeCallbacks(poll);current=null;shown=false;expiresAt=0;render();if(setupDialog!=null)setupDialog.dismiss();super.onPause();}

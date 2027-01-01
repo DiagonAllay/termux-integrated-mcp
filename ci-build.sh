@@ -6,10 +6,12 @@ SRC="$(cd "${1:?clean Termux v0.118.3 checkout}" && pwd)"
 : "${ANDROID_HOME:?Android SDK required}"
 PIN=5b657c6adf4304e5198951ce815fe0205dcac29c
 [[ "$(git -C "$SRC" rev-parse HEAD)" == "$PIN" ]] || { echo "Upstream commit mismatch"; exit 1; }
+python3 "$ROOT/tests/test_gateway_pair_client.py"
+python3 "$ROOT/tests/test_dashboard.py"
 python3 "$ROOT/apply-overlay.py" "$SRC"
 # Retain upstream release config and naming. Request ABI splits; only publish ARM64.
 cd "$SRC"
-TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.5 \
+TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.6 \
   ./gradlew --no-daemon --console=plain :app:assembleRelease
 APK="$SRC/app/build/outputs/apk/release/termux-app_release_arm64-v8a.apk"
 test -f "$APK"

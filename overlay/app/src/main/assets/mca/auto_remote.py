@@ -85,7 +85,11 @@ def run(public_probe=None):
             return 1
         # Own the origin socket before starting the tunnel. Reject all requests until ready.
         stage="opening local MCP listener"
-        remote=Remote("https://invalid.invalid",REDIRECT)
+        configured=os.environ.get("MCA_ALLOWED_TOOLS")
+        allowed=None if configured is None else set(configured.split(","))
+        arm_minutes=int(os.environ.get("MCA_ARM_MINUTES","5"))
+        if arm_minutes not in (1,3,5): raise ValueError("Invalid local arm duration.")
+        remote=Remote("https://invalid.invalid",REDIRECT,allowed_tools=allowed)
         remote.active=False
         remote.start(PORT)
         stage="requesting temporary tunnel"
@@ -139,7 +143,7 @@ def run(public_probe=None):
         def status():
             info=remote.details()
             return dict(status="ready",**info,pairing_code=pair if info["pair_expires_in"] else "",
-                        **mca.core.lease_info(),tools=len(mca.TOOLS),
+                        **mca.core.lease_info(),tools=len(remote.tools),arm_minutes=arm_minutes,
                         public_https_verified=True,
                         message=("Public HTTPS verified via "+verifier.route+". Pair in ChatGPT and verify authenticated tool use." if verifier else "Public HTTPS verified. Pair in ChatGPT and verify authenticated tool use."))
         emit(**status())
@@ -151,7 +155,7 @@ def run(public_probe=None):
                 continue
             if cmd=="stop": break
             if cmd=="pair": pair=remote.new_pair()
-            elif cmd=="arm": mca.arm(5)
+            elif cmd=="arm": mca.arm(arm_minutes)
             elif cmd=="disarm": mca.disarm()
             elif cmd!="status": continue
             emit(**status())

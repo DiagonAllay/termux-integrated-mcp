@@ -11,7 +11,8 @@ const base="https://proof.example.com",scope="mca.probe",secret="a".repeat(64),k
 const redirect="https://chatgpt.com/connector_platform_oauth_redirect";
 const t=()=>Math.floor(Date.now()/1000);
 db.prepare("INSERT INTO pairing(id,hash,expires)VALUES(1,?,?)").run(hash(pair),t()+7200);
-const binding={prepare(sql){const s=db.prepare(sql);return {bind(...a){return {async first(){return s.get(...a)??null},async run(){return s.run(...a)}}}}}};
+const binding={prepare(sql){const s=db.prepare(sql);const bind=(...a)=>({async first(){return s.get(...a)??null},async run(){return s.run(...a)},apply(){return {results:s.all(...a)}}});return {...bind(),bind};},
+async batch(stmts){db.exec("BEGIN");try{const results=stmts.map(s=>s.apply());db.exec("COMMIT");return results;}catch(e){db.exec("ROLLBACK");throw e;}}};
 const env={BASE:base,DB:binding,CLIENT_SECRET:secret,DEVICE_KEY:key};
 async function req(path,method="GET",body,token,options={}){
  const headers={...(token?{Authorization:"Bearer "+token}:{}),...options};
@@ -86,11 +87,46 @@ assert.equal(state.state,"available");assert.equal(state.matches,true);assert.ok
 assert.equal((await req(route+"renew","POST",{previous:next,next:other,mode:"auto"},key)).status,409);
 assert.equal((await req(route+"renew","POST",{previous:next,next:other,mode:"manual"},key)).status,409);
 db.prepare("UPDATE pairing SET expires=? WHERE id=1").run(t()-1);
+db.prepare("UPDATE gateway_policy SET last_renew=0 WHERE id=1").run();
 assert.equal((await req(route+"renew","POST",{previous:next,next:other,mode:"auto"},key)).status,200);
 assert.equal((await req(route+"renew","POST",{previous:next,next:previous,mode:"auto"},key)).status,409);
 assert.equal((await(await req(route+"status","POST",{hash:other},key)).json()).matches,true);
 db.prepare("UPDATE pairing SET failures=8,expires=? WHERE id=1").run(t()-1);
+db.prepare("UPDATE gateway_policy SET last_renew=0 WHERE id=1").run();
 assert.equal((await req(route+"renew","POST",{previous:other,next:next,mode:"auto"},key)).status,409);
 assert.equal((await req(route+"renew","POST",{previous:other,next:next,mode:"manual"},key)).status,200);
 assert.deepEqual(db.prepare("SELECT * FROM oauth_tokens ORDER BY hash").all(),snapshot);
 console.log("Pairing management passed: device-only status, CAS, expiration, used/locked manual-only, cooldown, unchanged OAuth tokens.");
+// Authenticated policy management, actual effect on lifetimes and tool exposure.
+const management="/device/manage/";
+assert.equal((await req(management+"status","POST",{})).status,401);
+assert.equal((await req(management+"status","POST",{},access)).status,401);
+let settings=(await(await req(management+"status","POST",{},key)).json()).settings;
+assert.equal(settings.pair_seconds,7200);
+assert.equal((await req(management+"settings","POST",{...settings,pair_seconds:999999},key)).status,400);
+assert.equal((await req(management+"settings","POST",{...settings,probe_enabled:0,device_command:true},key)).status,400);
+const saved=await(await req(management+"settings","POST",{...settings,pair_seconds:900,access_seconds:300,refresh_seconds:3600,code_seconds:90,probe_enabled:0},key)).json();
+assert.equal(saved.settings.revision,settings.revision+1);
+assert.equal((await req(management+"settings","POST",settings,key)).status,409);
+db.prepare("UPDATE gateway_policy SET last_renew=0 WHERE id=1").run();
+const newPair="e".repeat(64),newPairHash=hash(newPair);
+const renewed=await(await req(route+"renew","POST",{previous:next,next:newPairHash,mode:"manual"},key)).json();
+assert.ok(renewed.seconds>=899&&renewed.seconds<=900);
+const ar=await req("/authorize?"+authorize);assert.equal(ar.status,200);
+const requestId=(await ar.text()).match(/name='request' value='([0-9a-f]{64})'/)[1];
+const cr=await req("/authorize","POST",new URLSearchParams({request:requestId,pair:newPair}),undefined,{Origin:base});
+const newCode=new URL(cr.headers.get("Location")).searchParams.get("code");
+assert.ok(db.prepare("SELECT expires FROM oauth_codes WHERE hash=?").get(hash(newCode)).expires-t()<=90);
+const tr=await req("/token","POST",new URLSearchParams({...grant,code:newCode}));assert.equal(tr.status,200);
+const newTokens=await tr.json();assert.equal(newTokens.expires_in,300);
+assert.ok(db.prepare("SELECT expires FROM oauth_tokens WHERE hash=?").get(hash(newTokens.refresh_token)).expires-t()<=3600);
+const disabled=await(await req("/mcp","POST",rpc("tools/list"),newTokens.access_token)).json();assert.deepEqual(disabled.result.tools,[]);
+const denied=await(await req("/mcp","POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),newTokens.access_token)).json();assert.equal(denied.result.isError,true);
+assert.equal((await req(management+"revoke","POST",{confirm:"no"},key)).status,400);
+const revoked=await(await req(management+"revoke","POST",{confirm:"REVOKE"},key)).json();
+assert.deepEqual({...revoked.counts},{requests:0,codes:0,access:0,refresh:0});
+assert.equal((await req("/mcp","POST",rpc("tools/list"),newTokens.access_token)).status,401);
+assert.equal((await req("/token","POST",new URLSearchParams({...Object.fromEntries(rform),refresh_token:newTokens.refresh_token}))).status,400);
+assert.equal((await(await req(route+"status","POST",{hash:newPairHash},key)).json()).state,"used");
+assert.ok(!JSON.stringify(revoked).includes(newTokens.access_token));
+console.log("V4.6 policy passed: authenticated strict settings/CAS, real bounded TTLs, disabled proof, revocation and redacted counters.");

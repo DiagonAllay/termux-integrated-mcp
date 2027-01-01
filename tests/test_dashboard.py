@@ -1,0 +1,95 @@
+import json, os, sys, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"overlay/app/src/main/assets/mca"))
+import gateway_pair as g
+import remote_mcp
+class ProbeMock:
+    def __init__(self,job): self.job=job; self.calls=[]
+    def request(self,method,url,token,body):
+        self.calls.append((url,body))
+        if url.endswith("/poll"): return 200,{"job":self.job}
+        return 200,{"ok":True}
+class Dashboard(unittest.TestCase):
+    def setUp(self):
+        self.cfg=dict(base="https://termux-mca-gateway-0123456789abcdef.owner.workers.dev",client_secret="a"*64,device_key="b"*64,pair="c"*64)
+    def test_probe_only_accepts_fixed_challenge(self):
+        good={k:"d"*64 for k in ("id","challenge","claim")}
+        mock=ProbeMock(good)
+        self.assertTrue(g.probe_once(mock,self.cfg))
+        self.assertEqual(len(mock.calls),2)
+        mock=ProbeMock(dict(good,command="anything"))
+        with self.assertRaisesRegex(g.Failure,"INVALID_PROBE_JOB"):g.probe_once(mock,self.cfg)
+        self.assertEqual(len(mock.calls),1)
+        self.assertFalse(g.probe_once(ProbeMock(None),self.cfg))
+    def test_nonsecret_profile(self):
+        out=json.dumps(g.local_info(self.cfg))
+        for k in ("client_secret","device_key","pair"): self.assertNotIn(self.cfg[k],out)
+    def test_policy_bounds(self):
+        p=dict(revision=0,pair_seconds=7200,access_seconds=1800,refresh_seconds=86400,code_seconds=300,probe_enabled=1)
+        self.assertTrue(g.valid_policy(p))
+        for k,value in (("pair_seconds",7201),("probe_enabled",True),("revision",-1),("access_seconds",99999)):
+            self.assertFalse(g.valid_policy(dict(p,**{k:value})))
+        self.assertFalse(g.valid_policy(dict(p,tools_all=True)))
+    def test_restricted_remote_dispatch(self):
+        r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools={"mobile_ping"})
+        # Issue a real test bearer through the existing OAuth machinery.
+        from urllib.parse import urlsplit,parse_qs
+        v="v"*43
+        pair=r.new_pair()
+        rid=r.authorize_request({"client_id":r.client,"redirect_uri":r.redirect,"response_type":"code","code_challenge_method":"S256","code_challenge":remote_mcp.pkce(v),"state":"s"})
+        code=parse_qs(urlsplit(r.approve(rid,pair)).query)["code"][0]
+        token=r.exchange({"client_id":r.client,"client_secret":r.secret,"grant_type":"authorization_code","code":code,"code_verifier":v,"redirect_uri":r.redirect})["access_token"]
+        r.start(0)
+        try:
+            port=r.server.server_address[1]
+            def rpc(method,params={}):
+                req=Request("http://127.0.0.1:"+str(port)+"/mcp",data=json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":params}).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"})
+                with urlopen(req) as response:return json.load(response)
+            self.assertEqual([t["name"] for t in rpc("tools/list")["result"]["tools"]],["mobile_ping"])
+            with patch.object(remote_mcp.mca,"call",side_effect=AssertionError("denied tool dispatched")):
+                self.assertTrue(rpc("tools/call",{"name":"termux_request_command","arguments":{}})["result"]["isError"])
+        finally:r.stop()
+    def test_ambiguous_secret_rotation_recovers_without_second_upload(self):
+        import secrets
+        with tempfile.TemporaryDirectory() as d:
+            config=Path(d)/"private.json"
+            pending=Path(d)/"rotation.json"
+            owner=self.cfg
+            class Admin:
+                token="t"*32
+                puts=0
+                current=owner["client_secret"]
+                def api(self,method,path,data=None,content_type=None):
+                    if method=="GET" and path.endswith("/workers/subdomain"):return {"subdomain":"owner"}
+                    if method=="GET" and "/d1/database?name=" in path:return [{"name":"termux-mca-gateway-0123456789abcdef","uuid":"0"*36}]
+                    if method=="POST" and path.endswith("/query"):return [{"success":True,"results":[{"marker":g.MARKER,"hash":g.digest(owner["pair"])}]}]
+                    if method=="PUT" and path.endswith("/workers/scripts/termux-mca-gateway-0123456789abcdef"):
+                        self.puts+=1;self.current=g.at(pending)["client_secret"]
+                        raise g.Failure("NETWORK")
+                    raise AssertionError((method,path))
+            a=Admin()
+            with patch.multiple(g,CONFIG=config,ROTATION_PENDING=pending,PENDING=Path(d)/"pair",REPAIR_PENDING=Path(d)/"repair"):
+                g.save_config(owner)
+                with patch.object(g,"status",return_value={"matches":True}),patch.object(g,"management",return_value={}),patch.object(g,"credential_matches",side_effect=lambda client,cfg:cfg["client_secret"]==a.current):
+                    with self.assertRaisesRegex(g.Failure,"NETWORK"):g.rotate_secret(a,"0"*32,owner)
+                    self.assertTrue(pending.exists());self.assertEqual(g.read_config(),owner)
+                    new=g.rotate_secret(a,"0"*32,owner)
+                    self.assertEqual(a.puts,1);self.assertFalse(pending.exists())
+                    self.assertEqual(g.read_config(),new)
+                    self.assertEqual(new["device_key"],owner["device_key"]);self.assertEqual(new["pair"],owner["pair"])
+                    self.assertNotEqual(new["client_secret"],owner["client_secret"])
+    def test_wrong_pair_import_leaves_profile_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.multiple(g,CONFIG=Path(d)/"private",PENDING=Path(d)/"pair",REPAIR_PENDING=Path(d)/"repair",ROTATION_PENDING=Path(d)/"rot"):
+                g.save_config(self.cfg)
+                new=dict(self.cfg,pair="f"*64)
+                with patch.object(g,"check_identity"),patch.object(g,"status",return_value={"matches":False}):
+                    with self.assertRaisesRegex(g.Failure,"PAIR_HASH_MISMATCH"):g.import_profile(None,new)
+                self.assertEqual(g.read_config(),self.cfg)
+    def test_empty_allowlist(self):
+        r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
+        self.assertEqual(r.tools,[])
+if __name__=="__main__":unittest.main()

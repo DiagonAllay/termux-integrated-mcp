@@ -25,13 +25,19 @@ def apply(root):
         if blob(data)!=sha:raise SystemExit(f"Source pin mismatch: {name}; no edits applied.")
         contents[name]=data.decode("utf-8")
     manifest,activity,layout,gradle=FILES
-    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1006")
+    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1007")
     contents[manifest]=replace_once(contents[manifest],"    </application>",'''
         <!-- Integrated MCP UI and supervisor are intentionally not exported. -->
         <activity android:name=".app.mca.McaActivity" android:exported="false" />
         <activity android:name=".app.mca.McaPairingActivity" android:exported="false" />
+        <activity android:name=".app.mca.McaDashboardActivity" android:exported="false" />
+        <service android:name=".app.mca.McaProofService" android:exported="false" />
+        <receiver android:name=".app.mca.McaBootReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+        </receiver>
         <service android:name=".app.mca.McaService" android:exported="false" />
     </application>''')
+    contents[manifest]=replace_once(contents[manifest],"</manifest>",'    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n</manifest>')
     contents[activity]=replace_once(contents[activity],
         "        menu.add(Menu.NONE, CONTEXT_MENU_REPORT_ID, Menu.NONE, R.string.action_report_issue);",
         "        menu.add(Menu.NONE, CONTEXT_MENU_REPORT_ID, Menu.NONE, R.string.action_report_issue);\n"
@@ -40,7 +46,7 @@ def apply(root):
         "    public boolean onContextItemSelected(MenuItem item) {",
         "    public boolean onContextItemSelected(MenuItem item) {\n"
         "        if (item.getItemId() == 4812) {\n"
-        "            startActivity(new Intent(this, com.termux.app.mca.McaActivity.class));\n"
+        "            startActivity(new Intent(this, com.termux.app.mca.McaDashboardActivity.class));\n"
         "            return true;\n        }")
     # Visible terminal-native navigation; the control activity remains nonexported.
     contents[layout]=replace_once(contents[layout],
@@ -64,7 +70,7 @@ def apply(root):
         "        setContentView(R.layout.activity_termux);\n"
         "        View mcaButton = findViewById(R.id.mca_open_button);\n"
         "        if (android.os.Build.VERSION.SDK_INT >= 26) {\n"
-        "            mcaButton.setOnClickListener(v -> startActivity(new Intent(this, com.termux.app.mca.McaActivity.class)));\n"
+        "            mcaButton.setOnClickListener(v -> startActivity(new Intent(this, com.termux.app.mca.McaDashboardActivity.class)));\n"
         "        } else mcaButton.setVisibility(View.GONE);")
     assets=list((ROOT/"overlay").rglob("*"))
     for src in assets:

@@ -46,8 +46,10 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             self.slots.release()
 
 class Remote:
-    def __init__(self,base,redirect):
+    def __init__(self,base,redirect,allowed_tools=None):
         if not valid_https(base,True) or not valid_https(redirect): raise ValueError("Use exact HTTPS URLs.")
+        self.tools=[x for x in mca.TOOLS if allowed_tools is None or x["name"] in allowed_tools]
+        self.tool_names={x["name"] for x in self.tools}
         self.base=base.rstrip("/"); self.redirect=redirect; self.resource=self.base+"/mcp"; self.active=True
         self.client="mca-owner"; self.secret=secrets.token_urlsafe(32)
         self.pair=""; self.pair_until=0; self.failures=0
@@ -185,10 +187,12 @@ class Remote:
                     if method=="initialize":
                         v=params.get("protocolVersion")
                         result={"protocolVersion":v if v in mca.PROTOCOLS else mca.LATEST,"capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"mobile-control-adapter-remote","version":mca.VERSION}}
-                    elif method=="tools/list": result={"tools":mca.TOOLS}
+                    elif method=="tools/list": result={"tools":remote.tools}
                     elif method=="tools/call":
                         if not isinstance(params,dict) or not isinstance(params.get("name"),str): raise ValueError("Invalid tool.")
-                        result=mca.call(params["name"],params.get("arguments",{}))
+                        if params["name"] not in remote.tool_names:
+                            result={"content":[{"type":"text","text":"Tool disabled by local owner."}],"isError":True}
+                        else: result=mca.call(params["name"],params.get("arguments",{}))
                     elif method=="ping":result={}
                     else: return self.reply(200,{"jsonrpc":"2.0","id":i,"error":{"code":-32601,"message":"Method not found"}})
                     self.reply(200,{"jsonrpc":"2.0","id":i,"result":result})

@@ -48,6 +48,54 @@ const bearer=req=>{const a=req.headers.get("Authorization")||"";return a.startsW
 function meta(base){return {issuer:base,authorization_response_iss_parameter_supported:true,authorization_endpoint:base+"/authorize",token_endpoint:base+"/token",response_types_supported:["code"],grant_types_supported:["authorization_code","refresh_token"],code_challenge_methods_supported:["S256"],token_endpoint_auth_methods_supported:["client_secret_basic","client_secret_post"],scopes_supported:[SCOPE]};}
 function protectedMeta(base){return {resource:base+"/mcp",authorization_servers:[base],scopes_supported:[SCOPE],bearer_methods_supported:["header"]};}
 const validHex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+const LIMITS={pair_seconds:[900,1800,3600,7200],access_seconds:[300,900,1800],refresh_seconds:[3600,21600,43200,86400],code_seconds:[90,180,300],probe_enabled:[0,1]};
+const validSettings=p=>Object.keys(LIMITS).every(k=>LIMITS[k].includes(p[k]));
+async function policy(db){
+  const v=await row(db,"SELECT revision,generation,pair_seconds,access_seconds,refresh_seconds,code_seconds,probe_enabled,last_renew FROM gateway_policy WHERE id=1");
+  if(!v||!validSettings(v)||!Number.isSafeInteger(v.revision)||!Number.isSafeInteger(v.generation))throw Error("policy");
+  return v;
+}
+function visiblePolicy(v){const out={revision:v.revision};for(const k of Object.keys(LIMITS))out[k]=v[k];return out;}
+async function manage(req,p,db,t,u){
+  const m=await row(db,"SELECT marker FROM gateway_marker WHERE id=1");
+  if(m?.marker!==MARKER)return response({error:"proof_mismatch"},409);
+  let v=await policy(db);
+  const result=async()=>{
+    v=await policy(db);
+    const counts=await row(db,"SELECT (SELECT count(*) FROM oauth_requests WHERE expires>?) AS requests,(SELECT count(*) FROM oauth_codes WHERE expires>?) AS codes,(SELECT count(*) FROM oauth_tokens WHERE kind='access' AND expires>?) AS access,(SELECT count(*) FROM oauth_tokens WHERE kind='refresh' AND expires>?) AS refresh",t,t,t,t);
+    const events={};
+    for(const event of EVENTS){
+      const e=await row(db,"SELECT n,last_seen FROM oauth_diag WHERE event=?",event);
+      if(e)events[event]={count:e.n,last_seen:e.last_seen};
+    }
+    return response({version:2,marker:MARKER,settings:visiblePolicy(v),counts,events});
+  };
+  if(u.pathname.endsWith("/status")){
+    if(Object.keys(p).length!==0)return response({error:"invalid_request"},400);
+    return await result();
+  }
+  if(u.pathname.endsWith("/settings")){
+    if(Object.keys(p).length!==6||!validSettings(p)||!Number.isSafeInteger(p.revision))return response({error:"invalid_request"},400);
+    const updated=await row(db,"UPDATE gateway_policy SET revision=revision+1,pair_seconds=?,access_seconds=?,refresh_seconds=?,code_seconds=?,probe_enabled=? WHERE id=1 AND revision=? RETURNING revision",
+      p.pair_seconds,p.access_seconds,p.refresh_seconds,p.code_seconds,p.probe_enabled,p.revision);
+    if(!updated)return response({error:"stale_settings"},409);
+    return await result();
+  }
+  if(u.pathname.endsWith("/revoke")){
+    if(Object.keys(p).length!==1||p.confirm!=="REVOKE")return response({error:"invalid_request"},400);
+    // Transactional reset; generation guards against an in-flight grant issuing credentials afterward.
+    await db.batch([
+      db.prepare("UPDATE gateway_policy SET generation=generation+1,revision=revision+1 WHERE id=1"),
+      db.prepare("UPDATE pairing SET used=1 WHERE id=1"),
+      db.prepare("DELETE FROM oauth_requests"),
+      db.prepare("DELETE FROM oauth_codes"),
+      db.prepare("DELETE FROM oauth_tokens"),
+      db.prepare("DELETE FROM probe_job")
+    ]);
+    return await result();
+  }
+  return response({error:"not_found"},404);
+}
 async function authorized(req,env){
   const token=bearer(req);if(!validHex(token))return false;
   return !!await row(env.DB,"SELECT hash FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",await hash(token),now());
@@ -61,14 +109,16 @@ async function clientOK(req,p,env){
   }
   return id===CLIENT&&await equal(secret,env.CLIENT_SECRET);
 }
-async function issue(env){
+async function issue(env,v){
   const access=random(),refresh=random();
   await run(env.DB,"DELETE FROM oauth_tokens WHERE expires<=?",now());
   // At most a few recent tokens for this single-owner, isolated proof.
   const n=await row(env.DB,"SELECT count(*) AS n FROM oauth_tokens");
   if(n.n>=32)throw Error("token limit");
-  await run(env.DB,"INSERT INTO oauth_tokens VALUES(?,?,?),(?,?,?)",await hash(access),"access",now()+1800,await hash(refresh),"refresh",now()+86400);
-  return response({access_token:access,refresh_token:refresh,token_type:"Bearer",expires_in:1800,scope:SCOPE});
+  const inserted=await row(env.DB,"INSERT INTO oauth_tokens SELECT ?,?,? FROM gateway_policy WHERE id=1 AND generation=? UNION ALL SELECT ?,?,? FROM gateway_policy WHERE id=1 AND generation=? RETURNING hash",
+    await hash(access),"access",now()+v.access_seconds,v.generation,await hash(refresh),"refresh",now()+v.refresh_seconds,v.generation);
+  if(!inserted)throw Error("revoked");
+  return response({access_token:access,refresh_token:refresh,token_type:"Bearer",expires_in:v.access_seconds,scope:SCOPE});
 }
 // Fixed event labels only; never record OAuth parameters, credentials or request bodies.
 const EVENTS=new Set(["authorize_ok","code_issued","token_received","token_invalid_client","token_invalid_target","token_bad_code","token_bad_redirect","token_bad_verifier","token_unknown_code","token_expired_code","token_pkce_mismatch","token_invalid_grant","token_issued","token_form_error","token_origin_rejected","token_issue_error","mcp_initialize","mcp_tools_list"]);
@@ -79,6 +129,7 @@ async function trace(env,event){
 const TOOL={name:"mobile_ping",description:"Test the actual phone connection with a random, harmless challenge. No device data or commands.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}};
 async function oauth(req,u,env){
   const db=env.DB,base=env.BASE,t=now();
+  const v=await policy(db);
   if(u.pathname==="/authorize"&&req.method==="GET"){
     const p=args(u.searchParams);
     if(p.client_id!==CLIENT||p.redirect_uri!==REDIRECT||p.response_type!=="code"||
@@ -89,7 +140,7 @@ async function oauth(req,u,env){
     if(!pair||pair.expires<=t||pair.used||pair.failures>=8)return response({error:"pairing_unavailable"},403);
     await run(db,"DELETE FROM oauth_requests WHERE expires<=?",t);
     const id=random();
-    const added=await row(db,"INSERT INTO oauth_requests SELECT ?,?,?,? WHERE (SELECT count(*) FROM oauth_requests)<32 RETURNING id",id,p.state,p.code_challenge,t+300);
+    const added=await row(db,"INSERT INTO oauth_requests SELECT ?,?,?,? WHERE (SELECT count(*) FROM oauth_requests)<32 AND EXISTS (SELECT 1 FROM gateway_policy WHERE id=1 AND generation=?) RETURNING id",id,p.state,p.code_challenge,t+300,v.generation);
     if(!added)return response({error:"temporarily_unavailable"},503);
     await trace(env,"authorize_ok");
     return new Response("<!doctype html><meta name='viewport' content='width=device-width'><title>Termux MCP proof</title><style>body{font:18px system-ui;max-width:32rem;margin:3rem auto;padding:1rem}input,button{font:inherit;padding:.6rem;margin:.5rem 0;width:100%;box-sizing:border-box}</style><h1>Pair your Termux connection</h1><p>One harmless ping only. No files, commands or mobile data are shared.</p><form method='post' action='/authorize'><input type='hidden' name='request' value='"+id+"'><label>Private pairing code<input name='pair' type='password' required autocomplete='off'></label><button>Authorize test connection</button></form>",{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'","X-Content-Type-Options":"nosniff"}});
@@ -99,9 +150,11 @@ async function oauth(req,u,env){
     const p=await form(req);if(!validHex(p.request)||!validHex(p.pair))return response({error:"invalid_request"},400);
     const tx=await row(db,"DELETE FROM oauth_requests WHERE id=? AND expires>? RETURNING state,challenge",p.request,t);
     if(!tx)return response({error:"invalid_request"},400);
-    const claimed=await row(db,"UPDATE pairing SET used=1 WHERE id=1 AND used=0 AND failures<8 AND expires>? AND hash=? RETURNING id",t,await hash(p.pair));
+    const claimed=await row(db,"UPDATE pairing SET used=1 WHERE id=1 AND used=0 AND failures<8 AND expires>? AND hash=? AND EXISTS(SELECT 1 FROM gateway_policy WHERE id=1 AND generation=?) RETURNING id",t,await hash(p.pair),v.generation);
     if(!claimed){await run(db,"UPDATE pairing SET failures=failures+1 WHERE id=1 AND used=0 AND failures<8 AND expires>?",t);return response({error:"pairing_denied"},403);}
-    const code=random();await run(db,"INSERT INTO oauth_codes VALUES(?,?,?)",await hash(code),tx.challenge,t+300);
+    const code=random();
+    const added=await row(db,"INSERT INTO oauth_codes SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM gateway_policy WHERE id=1 AND generation=?) RETURNING hash",await hash(code),tx.challenge,t+v.code_seconds,v.generation);
+    if(!added)return response({error:"revoked"},403);
     await trace(env,"code_issued");
     const redirect=new URL(REDIRECT);redirect.searchParams.set("code",code);redirect.searchParams.set("state",tx.state);redirect.searchParams.set("iss",base);
     return new Response(null,{status:303,headers:{Location:redirect.href,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
@@ -128,7 +181,7 @@ async function oauth(req,u,env){
     }else if(p.grant_type==="refresh_token"){
       if(!validHex(p.refresh_token)||!await row(db,"DELETE FROM oauth_tokens WHERE hash=? AND kind='refresh' AND expires>? RETURNING hash",await hash(p.refresh_token),t)){await trace(env,"token_invalid_grant");return response({error:"invalid_grant"},400);}
     }else return response({error:"unsupported_grant_type"},400);
-    try{const result=await issue(env);await trace(env,"token_issued");return result;}
+    try{const result=await issue(env,v);await trace(env,"token_issued");return result;}
     catch{await trace(env,"token_issue_error");return response({error:"server_error"},500);}
   }
   return response({error:"method_not_allowed"},405);
@@ -137,6 +190,7 @@ async function device(req,u,env){
   if(req.method!=="POST")return response({error:"method_not_allowed"},405);
   if(!await equal(bearer(req),env.DEVICE_KEY))return response({error:"unauthorized"},401);
   const p=await json(req),db=env.DB,t=now();
+  if(u.pathname.startsWith("/device/manage/"))return await manage(req,p,db,t,u);
   // Device-only pairing management. No OAuth token or public request can renew.
   if(u.pathname==="/device/pair/status" || u.pathname==="/device/pair/renew"){
     const marker=await row(db,"SELECT marker FROM gateway_marker WHERE id=1");
@@ -156,13 +210,18 @@ async function device(req,u,env){
        !["auto","manual"].includes(p.mode))return response({error:"invalid_request"},400);
     // Auto-renew expired, unused, not locked codes only. Manual renewal is local user intent.
     // Atomic compare-and-swap; no arbitrary database writes, no token changes.
-    const changed=await row(db,"UPDATE pairing SET hash=?,expires=?,used=0,failures=0 WHERE id=1 AND hash=? AND ((?='auto' AND used=0 AND failures<8 AND expires<=?) OR (?='manual' AND (used=1 OR failures>=8 OR expires<=?))) RETURNING id",
-      p.next,t+7200,p.previous,p.mode,t,p.mode,t+7190);
-    if(!changed)return response({error:"pair_conflict_or_cooldown"},409);
+    const v=await policy(db);
+    const updated=await db.batch([
+      db.prepare("UPDATE pairing SET hash=?,expires=?,used=0,failures=0 WHERE id=1 AND hash=? AND EXISTS(SELECT 1 FROM gateway_policy WHERE id=1 AND revision=? AND last_renew<=?) AND ((?='auto' AND used=0 AND failures<8 AND expires<=?) OR ?='manual') RETURNING id")
+      .bind(p.next,t+v.pair_seconds,p.previous,v.revision,t-10,p.mode,t,p.mode),
+      db.prepare("UPDATE gateway_policy SET last_renew=? WHERE id=1 AND EXISTS(SELECT 1 FROM pairing WHERE id=1 AND hash=?)").bind(t,p.next)
+    ]);
+    if(!updated[0]?.results?.length)return response({error:"pair_conflict_or_cooldown"},409);
     return await status(p.next);
   }
   if(u.pathname==="/device/poll"){
     if(Object.keys(p).length)return response({error:"invalid_request"},400);
+    if(!(await policy(db)).probe_enabled)return response({job:null});
     const claim=random();
     const item=await row(db,"UPDATE probe_job SET state='claimed',claim=? WHERE slot=1 AND state='queued' AND expires>? RETURNING id,challenge,claim",claim,t);
     return response({job:item||null});
@@ -184,10 +243,11 @@ async function mcp(req,env){
   if(!("id" in msg))return response(null,202);
   if(msg.method==="initialize"){await trace(env,"mcp_initialize");return rpc(id,{protocolVersion:PROTOCOLS.includes(p.protocolVersion)?p.protocolVersion:PROTOCOLS[0],capabilities:{tools:{listChanged:false}},serverInfo:{name:"Termux MCA gateway proof",version:"0.1.0"}});}
   if(msg.method==="ping")return rpc(id,{});
-  if(msg.method==="tools/list"){await trace(env,"mcp_tools_list");return rpc(id,{tools:[TOOL]});}
+  if(msg.method==="tools/list"){await trace(env,"mcp_tools_list");return rpc(id,{tools:(await policy(env.DB)).probe_enabled?[TOOL]:[]});}
   if(msg.method!=="tools/call")return rpcError(id,-32601,"Method not found");
   if(p.name!==TOOL.name||Object.keys(p.arguments??{}).length)return rpcError(id,-32602,"Only the harmless mobile_ping proof is enabled");
   const db=env.DB,t=now(),job=random(),nonce=random();
+  if(!(await policy(db)).probe_enabled)return toolError(id,"Phone probe disabled by owner.");
   await run(db,"DELETE FROM probe_job WHERE expires<=?",t);
   const inserted=await row(db,"INSERT OR IGNORE INTO probe_job(slot,id,challenge,state,expires) VALUES(1,?,?,'queued',?) RETURNING id",job,nonce,t+25);
   if(!inserted)return toolError(id,"A phone probe is already pending. Try later.");
