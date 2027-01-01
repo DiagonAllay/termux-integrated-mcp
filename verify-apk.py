@@ -14,7 +14,7 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1009' versionName='0\.118\.3-mca\.4\.6\.1'", badging, re.M):
+    if not re.search(r"^package: name='com\.termux' versionCode='1009' versionName='0\.118\.3-mca\.4\.6\.2'", badging, re.M):
         raise ValueError("Expected V4.6.2 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
