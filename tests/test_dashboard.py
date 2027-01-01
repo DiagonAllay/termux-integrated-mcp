@@ -126,6 +126,11 @@ class Dashboard(unittest.TestCase):
         for source in (dashboard,pairing):
             self.assertNotIn("        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);",source)
         self.assertEqual(dashboard.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),2)
+        key_dialog=dashboard.split("private void showAPIKey",1)[1].split("private void rotateSecret",1)[0]
+        self.assertLess(key_dialog.index("FLAG_SECURE"),key_dialog.index("secret.setText(value)"))
+        self.assertIn('result.remove("api_key")',dashboard)
+        self.assertIn('secret.setText("")',key_dialog)
+        self.assertIn("60000",key_dialog)
         self.assertEqual(pairing.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),2)
         self.assertIn('code.setText(ready?"••••••••••••••••":"No available code")',pairing)
         dialog=pairing.split("private void showCode(){",1)[1].split("private void showSetup(){",1)[0]
