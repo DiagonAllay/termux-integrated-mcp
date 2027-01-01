@@ -26,7 +26,7 @@ public final class McaDashboardActivity extends Activity {
     private ScrollView scroll;
     private TextView live,operation;
     private String page="home";
-    private JSONObject profile,managed;
+    private JSONObject profile,managed,keyState;
     private boolean busy,active;
     private int generation;
     private AlertDialog privateDialog;
@@ -91,13 +91,14 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.6.2");note("Local management · cloud proof and temporary tunnel remain separate");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.7");note("Local management · cloud proof and temporary tunnel remain separate");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
                 button("Stop phone proof listener",()->{McaProofService.stop(this);updateLive();});
                 opt("Advanced settings", "advanced",true);
                 row("Gateway & connection profile","Existing Cloudflare Worker, D1 and local profile","gateway");
+                row("API key authentication","Generate, rotate or revoke the separate cloud proof key","apikey");
                 row("OAuth & pairing","Private connection details, renewal controls","oauth");
                 row("Connection & service","Proof listener, reconnect and background preferences","service");
                 row("Network","Connection policy and retry settings","network");
@@ -123,6 +124,25 @@ public final class McaDashboardActivity extends Activity {
                 button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 if(config.bool("advanced")){note("Recovery: replace the local profile only with complete credentials for an existing owner-controlled proof gateway. The helper verifies identity and pairing hash before replacement.");
                     button("Import verified gateway credentials",this::importProfile);}
+                break;
+            case "apikey":
+                title("API key authentication");
+                note("Alternative to OAuth on the same Worker and D1. Bearer authentication; mobile_ping only. Existing OAuth and temporary tunnel are unchanged.");
+                if(keyState!=null&&keyState.optBoolean("ok")){
+                    field("MCP server URL",keyState.optString("api_key_url"));button("Copy API key endpoint",()->copy(keyState.optString("api_key_url")));
+                    field("Key status",keyState.optBoolean("active")?"Active · up to "+((keyState.optLong("seconds")+3599)/3600)+" hours remaining":"Not active");
+                    Spinner duration=selector("New key validity",new String[]{"7 days","30 days","90 days"},1);
+                    int revision=keyState.optInt("revision",-1);
+                    button("Generate / rotate API key",()->new AlertDialog.Builder(this).setTitle("Generate a new proof access key?")
+                        .setMessage("Replaces the previous API key immediately. The new key is shown once in a protected dialog. Existing OAuth sessions are not affected.")
+                        .setPositiveButton("Generate",(d,w)->{try{request("key_rotate",new JSONObject().put("revision",revision).put("days",new int[]{7,30,90}[duration.getSelectedItemPosition()]),this::onKeyResult);}catch(Exception ignored){toast("Invalid settings");}}).setNegativeButton("Cancel",null).show());
+                    button("Revoke API key",()->new AlertDialog.Builder(this).setTitle("Revoke proof access key?")
+                        .setMessage("Stops new API-key requests. An already accepted harmless ping may finish. OAuth sessions are not affected.")
+                        .setPositiveButton("Revoke",(d,w)->{try{request("key_revoke",new JSONObject().put("revision",revision).put("confirm","REVOKE"),this::onKeyResult);}catch(Exception ignored){}}).setNegativeButton("Cancel",null).show());
+                }else if(keyState!=null)note("Not verified · "+McaLogs.safe(keyState.optString("error")));
+                button("Check API key status",()->request("key_status",null,this::onKeyResult));
+                button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                note("In ChatGPT, choose Server URL, API key and Bearer if offered. Paste the generated key into the credential field, never the URL. If lost or a request times out, check status and generate a replacement.");
                 break;
             case "oauth":
                 title("OAuth & pairing");button("Pairing code, countdown and private credentials",()->startActivity(new Intent(this,McaPairingActivity.class)));
@@ -244,7 +264,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.6.2\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.7\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
@@ -257,8 +277,25 @@ public final class McaDashboardActivity extends Activity {
         QUEUE.execute(()->{JSONObject answer;try{answer=McaGatewayClient.execute(this,input);}catch(Exception e){answer=McaGatewayClient.error("LOCAL_HELPER_FAILED");}
             input.remove("profile");input.remove("token");final JSONObject result=answer;
             McaLogs.add(this,"Gateway "+mode+" · "+(result.optBoolean("ok")?"OK":McaLogs.safe(result.optString("error"))));
-            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;if(operation!=null)operation.setText(result.optBoolean("ok")?"Verified":"Not verified · "+McaLogs.safe(result.optString("error")));if(g==generation)done.accept(result);});
+            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;if(operation!=null)operation.setText(result.optBoolean("ok")?"Verified":"Not verified · "+McaLogs.safe(result.optString("error")));if(g==generation&&(!mode.startsWith("key_")||active))done.accept(result);else result.remove("api_key");});
         });
+    }
+    private void onKeyResult(JSONObject result){
+        String secret=result.optString("api_key","");result.remove("api_key"); // Never retain in page state or diagnostics.
+        keyState=result;show("apikey");
+        if(active&&result.optBoolean("ok")&&secret.matches("mca_[0-9a-f]{64}"))showAPIKey(secret);
+    }
+    private void showAPIKey(String value){
+        if(privateDialog!=null)privateDialog.dismiss();
+        TextView secret=new TextView(this);secret.setTextSize(16);secret.setPadding(dp(20),dp(16),dp(20),dp(16));
+        secret.setSaveEnabled(false);secret.setFreezesText(false);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Private API key · shown once")
+            .setView(secret).setPositiveButton("Copy key",(d,w)->copy(secret.getText().toString())).setNegativeButton("Close",null).create();
+        if(dialog.getWindow()==null)return;
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        secret.setText(value);privateDialog=dialog;
+        dialog.setOnDismissListener(d->{secret.setText("");if(privateDialog==dialog)privateDialog=null;});
+        dialog.show();ui.postDelayed(()->{if(privateDialog==dialog)dialog.dismiss();},60000);
     }
     private void rotateSecret(){
         if(tunnelActive()||McaProofService.running){toast("Stop both services before rotating credentials");return;}
@@ -272,7 +309,7 @@ public final class McaDashboardActivity extends Activity {
             .setView(f).setPositiveButton("Rotate / recover",(x,w)->{try{
                 String id=account.getText().toString().trim();if(id.matches("[0-9A-Fa-f]{32}"))config.p.edit().putString("account",id).apply();
                 JSONObject input=new JSONObject().put("account",id).put("token",token.getText().toString().trim());
-                token.setText("");account.setText("");request("rotate_secret",input,r->{profile=r;managed=null;show("oauth");toast(r.optBoolean("ok")?"New secret verified; copy it from pairing":"Rotation not verified; check diagnostics");});
+                token.setText("");account.setText("");request("rotate_secret",input,r->{profile=r;managed=null;keyState=null;show("oauth");toast(r.optBoolean("ok")?"New secret verified; copy it from pairing":"Rotation not verified; check diagnostics");});
             }catch(Exception ignored){}}).setNegativeButton("Cancel",null).create();
         if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
         d.setOnDismissListener(x->{token.setText("");account.setText("");privateDialog=null;});d.show();
@@ -287,7 +324,7 @@ public final class McaDashboardActivity extends Activity {
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Verify and replace local profile").setMessage("Only enter credentials for your own existing proof Worker. The supplied credentials are sent to that HTTPS host for verification; previous credentials are never forwarded.")
             .setView(sc).setPositiveButton("Verify & replace",(x,w)->{
                 JSONObject p=new JSONObject();String[] keys={"base","client_secret","device_key","pair"};
-                try{for(int i=0;i<keys.length;i++){p.put(keys[i],fields[i].getText().toString().trim());fields[i].setText("");}request("import",json("profile",p),r->{profile=r;managed=null;show("gateway");});}catch(Exception ignored){}
+                try{for(int i=0;i<keys.length;i++){p.put(keys[i],fields[i].getText().toString().trim());fields[i].setText("");}request("import",json("profile",p),r->{profile=r;managed=null;keyState=null;show("gateway");});}catch(Exception ignored){}
             }).setNegativeButton("Cancel",null).create();
         if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
         d.setOnDismissListener(x->{for(EditText e:fields)e.setText("");privateDialog=null;});d.show();
@@ -310,7 +347,7 @@ public final class McaDashboardActivity extends Activity {
             }
         }catch(Exception e){toast("File operation not verified");}
     }
-    @Override protected void onResume(){super.onResume();active=true;ui.post(tick);}
+    @Override protected void onResume(){super.onResume();active=true;ui.post(tick);if("apikey".equals(page)&&!busy){keyState=null;show("apikey");request("key_status",null,this::onKeyResult);}}
     @Override protected void onPause(){active=false;ui.removeCallbacks(tick);if(privateDialog!=null)privateDialog.dismiss();super.onPause();}
     @Override public void onBackPressed(){if(!"home".equals(page))show("home");else super.onBackPressed();}
 }
