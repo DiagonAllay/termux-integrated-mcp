@@ -34,8 +34,7 @@ public final class McaDashboardActivity extends Activity {
     @Override public void onCreate(Bundle s){
         super.onCreate(s);
         config=new McaSettings(this);
-        // No secret entry can appear in a screenshot or recents preview.
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        // Ordinary configuration pages are screenshot-safe. Secret input uses separate secure dialogs.
         if(Build.VERSION.SDK_INT>=29)getWindow().getDecorView().setForceDarkAllowed(false);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         scroll=new ScrollView(this);scroll.setBackgroundColor(BG);
@@ -92,7 +91,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.6.1");note("Local management · cloud proof and temporary tunnel remain separate");
+                title("Termux MCA · V4.6.2");note("Local management · cloud proof and temporary tunnel remain separate");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
@@ -245,7 +244,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.6.1\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.6.2\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);

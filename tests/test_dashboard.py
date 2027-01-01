@@ -119,6 +119,22 @@ class Dashboard(unittest.TestCase):
         for name in ("McaPairingActivity.java","McaDashboardActivity.java"):
             secure=(java/name).read_text()
             self.assertNotIn("clearFlags(WindowManager.LayoutParams.FLAG_SECURE)",secure)
+    def test_normal_pages_capturable_but_code_dialog_secure(self):
+        java=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        dashboard=(java/"McaDashboardActivity.java").read_text()
+        pairing=(java/"McaPairingActivity.java").read_text()
+        for source in (dashboard,pairing):
+            self.assertNotIn("        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);",source)
+        self.assertEqual(dashboard.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),2)
+        self.assertEqual(pairing.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),2)
+        self.assertIn('code.setText(ready?"••••••••••••••••":"No available code")',pairing)
+        dialog=pairing.split("private void showCode(){",1)[1].split("private void showSetup(){",1)[0]
+        self.assertLess(dialog.index("FLAG_SECURE"),dialog.index("secret.setText(value)"))
+        self.assertLess(dialog.index("secret.setText(value)"),dialog.index("d.show()"))
+        self.assertIn('secret.setText("")',dialog)
+        self.assertIn("closeCodeDialog();code.setText",pairing)
+        self.assertIn("busy=true;closeCodeDialog();current=null",pairing)
+        self.assertIn("closeCodeDialog();current=null;expiresAt=0;render()",pairing)
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])

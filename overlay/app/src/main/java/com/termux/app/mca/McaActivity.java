@@ -30,7 +30,7 @@ public final class McaActivity extends Activity {
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
-        add("Termux MCP · V4.6 · Temporary tunnel",24);
+        add("Termux MCP · V4.6.2 · Temporary tunnel",24);
         summary=add("Stopped",18);
         button("Configuration dashboard",()->{startActivity(new Intent(this,McaDashboardActivity.class));finish();});
         button("Cloud gateway pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
