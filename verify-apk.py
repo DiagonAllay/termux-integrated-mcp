@@ -14,14 +14,14 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1005' versionName='0\.118\.3-mca\.4\.4'", badging, re.M):
-        raise ValueError("Expected V4.4 version and incremented update code.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1006' versionName='0\.118\.3-mca\.4\.5'", badging, re.M):
+        raise ValueError("Expected V4.5 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
     # Inspect attributes of each component, independent of aapt attribute order.
     blocks = re.split(r"(?m)^\s*E: ", manifest)[1:]
-    for cls, kind in (("McaActivity","activity"),("McaService","service")):
+    for cls, kind in (("McaActivity","activity"),("McaPairingActivity","activity"),("McaService","service")):
         candidates = []
         for block in blocks:
             if not block.startswith(kind+" "): continue
@@ -55,10 +55,10 @@ def verify(apk, aapt):
                 raise ValueError("Native component is not AArch64 ELF64: "+library)
         dex_paths=[n for n in names if re.fullmatch(r"classes\d*\.dex",n)]
         if not dex_paths: raise ValueError("No DEX.")
-        for marker in ("Termux MCP · V4.4","public_probe.py"):
+        for marker in ("Termux MCP · V4.5","public_probe.py","gateway_pair.py"):
             if not any(marker.encode("utf-8") in z.read(n) for n in dex_paths):
                 raise ValueError("Missing compiled integration marker: "+marker)
-        for p in sorted(ASSETS.glob("*.py")):
+        for p in sorted(list(ASSETS.glob("*.py"))+list(ASSETS.glob("*.mjs"))):
             item="assets/mca/"+p.name
             data=z.read(item)
             if data!=p.read_bytes(): raise ValueError("Bundled source mismatch: "+item)

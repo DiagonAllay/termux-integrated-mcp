@@ -30,8 +30,10 @@ public final class McaActivity extends Activity {
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
-        add("Termux MCP · V4.4",24);
+        add("Termux MCP · V4.5",24);
         summary=add("Stopped",18);
+        button("Cloud gateway pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
+        add("Temporary tunnel controls",18);
         setup=button("Install / update required packages",()->new AlertDialog.Builder(this)
             .setTitle("Install Termux packages?")
             .setMessage("Uses the configured Termux package repositories to install Python and cloudflared. After setup, a temporary authenticated HTTPS tunnel will start. No model API key is used.")

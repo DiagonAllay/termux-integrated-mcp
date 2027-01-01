@@ -25,10 +25,11 @@ def apply(root):
         if blob(data)!=sha:raise SystemExit(f"Source pin mismatch: {name}; no edits applied.")
         contents[name]=data.decode("utf-8")
     manifest,activity,layout,gradle=FILES
-    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1005")
+    contents[gradle]=replace_once(contents[gradle],"        versionCode 1002","        versionCode 1006")
     contents[manifest]=replace_once(contents[manifest],"    </application>",'''
         <!-- Integrated MCP UI and supervisor are intentionally not exported. -->
         <activity android:name=".app.mca.McaActivity" android:exported="false" />
+        <activity android:name=".app.mca.McaPairingActivity" android:exported="false" />
         <service android:name=".app.mca.McaService" android:exported="false" />
     </application>''')
     contents[activity]=replace_once(contents[activity],
