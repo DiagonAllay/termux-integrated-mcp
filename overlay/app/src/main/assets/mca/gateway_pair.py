@@ -233,6 +233,26 @@ def cloud_start(client,cfg,action):
         raise
     return {"ok":True}
 
+def cloud_extend(client,cfg,action):
+    engine=cloud_engine()
+    session=action.get("session")
+    if engine.load_lease()["session"]!=session or action.get("confirm")!="EXTEND":
+        raise Failure("INVALID_CLOUD_SESSION")
+    # Start local deadline before requesting the remote refresh, so the phone
+    # never grants more time than the verified 300-second server window.
+    expires_at=time.time()+300
+    monotonic_until=time.monotonic()+300
+    try:
+        result=tool_management(client,cfg,"extend",{"session":session,"seconds":300})
+    except Failure as exc:
+        if str(exc) in ("CLOUD_TOOLS_HTTP_400","CLOUD_TOOLS_UPGRADE_REQUIRED"):
+            raise Failure("CLOUD_EXTENSION_UPGRADE_REQUIRED") from None
+        raise
+    if result!={"ok":True,"session":session,"seconds":300}:raise Failure("CLOUD_EXTENSION_UNVERIFIED")
+    remaining=engine.local_extend(session,expires_at,monotonic_until)
+    if remaining<=0:raise Failure("CLOUD_LEASE_ENDED")
+    return {"ok":True,"seconds_remaining":remaining}
+
 def cloud_poll(client,cfg,action):
     session=action.get("session")
     engine=cloud_engine()
@@ -587,9 +607,13 @@ def main():
     try:
         action=json.loads(sys.stdin.readline(131073))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_poll","cloud_stop","cloud_native_result","recover"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_extend","cloud_poll","cloud_stop","cloud_native_result","recover","local_commands"): raise Failure("INVALID_ACTION")
         TIMEOUT=action.get("timeout",20)
         if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
+        # Local queue metadata is independent of network, private gateway
+        # profile and deployment lock. No approval/execute mode is exposed.
+        if mode=="local_commands":
+            print(json.dumps(cloud_engine().local_queue_summary()));return
         fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
         info=os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_nlink!=1: raise Failure("UNSAFE_LOCK")
@@ -625,6 +649,8 @@ def main():
             out={"ok":True,**tool_management(client,cfg)}
         elif mode=="cloud_start":
             out=cloud_start(client,cfg,action)
+        elif mode=="cloud_extend":
+            out=cloud_extend(client,cfg,action)
         elif mode=="cloud_poll":
             out=cloud_poll(client,cfg,action)
         elif mode=="cloud_native_result":
