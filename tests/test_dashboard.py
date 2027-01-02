@@ -163,6 +163,32 @@ class Dashboard(unittest.TestCase):
         self.assertIn('setPositiveButton("Arm locally"',source)
         self.assertIn('McaAndroidService.validScope(this,chosenScope)',source)
         self.assertIn('McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly)',source)
+    def test_cloud_command_queue_has_local_reader_and_terminal_boundary(self):
+        root=Path(__file__).resolve().parents[1]
+        ui=(root/"overlay/app/src/main/java/com/termux/app/mca/McaDashboardActivity.java").read_text()
+        helper=(root/"overlay/app/src/main/assets/mca/gateway_pair.py").read_text()
+        client=(root/"overlay/app/src/main/java/com/termux/app/mca/McaGatewayClient.java").read_text()
+        self.assertIn('put("mode","local_commands")',ui)
+        self.assertIn('home/.mobile-control-adapter',ui)
+        self.assertIn('mca-pairing/cloud_tools.py',ui)
+        self.assertIn('copy(commandCli()+" approve "+id);finish()',ui)
+        self.assertIn('copy(commandCli()+" reject "+id);finish()',ui)
+        self.assertIn('nextCommandRefresh=SystemClock.elapsedRealtime()+4000L',ui)
+        self.assertIn('g!=generation||!"commands".equals(page)',ui)
+        self.assertLess(helper.index('if mode=="local_commands"'),helper.index('fd=os.open(LOCK',helper.index('def main():')))
+        self.assertIn('!"local_commands".equals(input.optString("mode"))',client)
+        self.assertIn('cloud_engine().local_queue_summary()',helper)
+    def test_extension_is_owner_confirmed_and_same_session_only(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        ui=(root/"McaDashboardActivity.java").read_text()
+        svc=(root/"McaProofService.java").read_text()
+        self.assertIn('setPositiveButton("Extend locally"',ui)
+        self.assertIn('McaProofService.requestExtension(target)',ui)
+        self.assertIn('extensionTarget()!=expected',svc)
+        self.assertIn('put("mode","cloud_extend").put("session",cloudSession).put("confirm","EXTEND")',svc)
+        self.assertIn('if(activeCloud==this)activeCloud=null;extensionRequested=false',svc)
+        self.assertIn('remaining<=300',svc)
+        self.assertEqual(svc.count('extensionRequested=true'),1)
     def test_all_app_scope_stays_local_and_package_bound(self):
         root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
         ui=(root/"McaDashboardActivity.java").read_text()
