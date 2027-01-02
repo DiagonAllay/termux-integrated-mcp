@@ -33,9 +33,13 @@ public final class McaDashboardActivity extends Activity {
     private boolean sessionNative=false;
     private String sessionAuth="";
     private TextView accessibilityState;
+    private LinearLayout commandList;
+    private TextView commandStatus;
+    private boolean commandRefreshBusy;
+    private long nextCommandRefresh;
     private int generation;
     private AlertDialog privateDialog;
-    private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();ui.postDelayed(this,1500);}};
+    private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();if("commands".equals(page)&&SystemClock.elapsedRealtime()>=nextCommandRefresh)refreshCommands();ui.postDelayed(this,1500);}};
     @Override public void onCreate(Bundle s){
         super.onCreate(s);
         config=new McaSettings(this);
@@ -47,13 +51,15 @@ public final class McaDashboardActivity extends Activity {
         scroll.addView(body);setContentView(scroll);show("home");
     }
     private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density);}
-    private TextView text(String value,int size,int color){
-        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(6),0,dp(7));body.addView(t);return t;
+    private TextView text(String value,int size,int color){return text(body,value,size,color);}
+    private TextView text(LinearLayout parent,String value,int size,int color){
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(6),0,dp(7));parent.addView(t);return t;
     }
     private void note(String msg){text(msg,14,MUTED);}
     private void title(String msg){TextView t=text(msg,24,FG);t.setTypeface(null,Typeface.BOLD);}
-    private Button button(String name,Runnable fn){
-        Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextColor(FG);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setMinHeight(dp(48));b.setOnClickListener(v->fn.run());body.addView(b);return b;
+    private Button button(String name,Runnable fn){return button(body,name,fn);}
+    private Button button(LinearLayout parent,String name,Runnable fn){
+        Button b=new Button(this);b.setText(name);b.setAllCaps(false);b.setTextColor(FG);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setMinHeight(dp(48));b.setOnClickListener(v->fn.run());parent.addView(b);return b;
     }
     private void row(String name,String desc,String target){button(name,()->show(target));note(desc);}
     private void field(String label,String value){text(label,13,MUTED);text(value,16,FG);}
@@ -109,8 +115,16 @@ public final class McaDashboardActivity extends Activity {
     }
     private String parentPage(String target){
         if(Arrays.asList("apikey","oauth","gateway").contains(target))return "connect";
-        if(Arrays.asList("tools","service","network","policy","backup","commands").contains(target))return "settings";
+        if(Arrays.asList("tools","service","network","policy","backup").contains(target))return "settings";
         return "home";
+    }
+    private void confirmExtend(){
+        McaProofService target=McaProofService.extensionTarget();
+        if(target==null){toast("Arm an active cloud session first");return;}
+        new AlertDialog.Builder(this).setTitle("Extend active session?")
+            .setMessage("Refresh the current local authorization to five minutes from now. Authentication, app scope, tool permissions and per-command approval are unchanged. You can repeat this locally; no automatic renewal.")
+            .setPositiveButton("Extend locally",(d,w)->{if(McaProofService.requestExtension(target))toast("Extension requested; check live status");else toast("Session ended or extension already requested");})
+            .setNegativeButton("Cancel",null).show();
     }
     private void stopAll(){
         McaAndroidService.disarm();McaProofService.stop(this);
@@ -132,17 +146,19 @@ public final class McaDashboardActivity extends Activity {
         try{Intent launch=getPackageManager().getLaunchIntentForPackage(nativePackage);if(launch!=null&&McaAndroidService.validPackage(this,nativePackage))startActivity(launch);else toast("Choose an app first");}catch(Exception e){toast("App launch unavailable");}
     }
     private void show(String target){
-        generation++;page=target;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;accessibilityState=null;
+        generation++;page=target;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;accessibilityState=null;commandList=null;commandStatus=null;
         if(!"home".equals(target))button("‹ "+("connect".equals(parentPage(target))?"Connection":"settings".equals(parentPage(target))?"Settings":"Dashboard"),()->show(parentPage(target)));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9.4");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9.5");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 row("Start an authorized session","Select API key or OAuth, access scope and duration","session");
+                button("Extend active session",this::confirmExtend);
                 Button stop=button("Stop & disarm all sessions",this::stopAll);
                 stop.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff71383b));
                 row("Connection setup","Gateway status, API key and OAuth credentials","connect");
                 row("Diagnostics","Redacted gateway and device status","diag");
+                row("Local command approval","Show pending cloud commands and review locally","commands");
                 row("Settings","Tools, permissions, network, proof, tunnel and maintenance","settings");
                 button("Return to Termux terminal",this::finish);
                 break;
@@ -263,13 +279,15 @@ public final class McaDashboardActivity extends Activity {
                 break;
             case "commands":
                 title("Local command approval");
-                note("Command requests queue only. Review the exact command locally in Termux. Commands run with ordinary Termux permissions, not in a sandbox.");
-                String cli="python -I "+new java.io.File(getFilesDir(),"mca-pairing/cloud_tools.py").getPath();
-                field("List pending command requests",cli+" pending");
-                button("Copy pending command",()->copy(cli+" pending"));
-                field("Review and approve one command",cli+" approve REQUEST_ID");
-                button("Copy approval command template",()->copy(cli+" approve REQUEST_ID"));
-                field("Reject one command",cli+" reject REQUEST_ID");
+                note("Cloud API-key and OAuth requests share this local queue, separate from the temporary tunnel. Review exact argv in Termux. Commands run with ordinary Termux permissions, not in a sandbox.");
+                commandStatus=text("Reading local queue…",16,ACCENT);
+                button("Refresh pending commands",this::refreshCommands);
+                button("Extend active session",this::confirmExtend);
+                commandList=new LinearLayout(this);commandList.setOrientation(LinearLayout.VERTICAL);body.addView(commandList);
+                button("Copy terminal pending command",()->copy(commandCli()+" pending"));
+                button("Return to Termux terminal",this::finish);
+                note("Paste the copied command into your terminal. Review every argument and type the exact APPROVE confirmation yourself. No command runs from this page. Expired requests need a fresh request under a new local session.");
+                nextCommandRefresh=0;refreshCommands();
                 break;
             case "oauth":
                 title("OAuth & pairing");button("Pairing code, countdown and private credentials",()->startActivity(new Intent(this,McaPairingActivity.class)));
@@ -406,6 +424,56 @@ public final class McaDashboardActivity extends Activity {
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
     }
+    // Use the cloud listener's exact private path, even if the owner's shell
+    // has MCA_STATE_DIR configured for the separate temporary tunnel.
+    private String commandCli(){
+        File files=getFilesDir();
+        return "MCA_STATE_DIR='"+new File(files,"home/.mobile-control-adapter").getPath()+"' '"+
+               new File(files,"usr/bin/python").getPath()+"' -I '"+new File(files,"mca-pairing/cloud_tools.py").getPath()+"'";
+    }
+    private void refreshCommands(){
+        if(!active||!("commands".equals(page))||commandList==null||commandRefreshBusy||busy)return;
+        commandRefreshBusy=true;nextCommandRefresh=SystemClock.elapsedRealtime()+4000L;
+        int g=generation;
+        if(commandStatus!=null)commandStatus.setText("Refreshing local queue…");
+        QUEUE.execute(()->{
+            JSONObject answer;
+            try{answer=McaGatewayClient.execute(this,new JSONObject().put("mode","local_commands"));}
+            catch(Exception e){answer=McaGatewayClient.error("LOCAL_QUEUE_UNAVAILABLE");}
+            final JSONObject result=answer;
+            ui.post(()->{
+                commandRefreshBusy=false;
+                if(!active||isFinishing()||isDestroyed()||g!=generation||!"commands".equals(page)||commandList==null)return;
+                renderCommands(result);
+            });
+        });
+    }
+    private void renderCommands(JSONObject result){
+        commandList.removeAllViews();
+        JSONArray pending=result.optJSONArray("pending"),recent=result.optJSONArray("recent");
+        if(!result.optBoolean("ok")||pending==null||recent==null){
+            commandStatus.setText("Queue unavailable · "+McaLogs.safe(result.optString("error","UNCHECKED")));
+            return;
+        }
+        int remaining=result.optInt("lease_seconds",0);
+        commandStatus.setText((remaining>0?"Cloud lease: "+remaining+" sec remaining":"Cloud lease: disarmed or expired")+" · "+pending.length()+" pending");
+        if(pending.length()==0)text(commandList,remaining>0?"No pending cloud commands. New requests appear here automatically.":"No reviewable cloud requests. Arm a new session and request the command again.",14,MUTED);
+        for(int i=0;i<pending.length();i++){
+            JSONObject item=pending.optJSONObject(i);if(item==null)continue;
+            String id=item.optString("id");if(!id.matches("[0-9a-f]{32}")||!"pending".equals(item.optString("state")))continue;
+            text(commandList,"Pending · "+item.optInt("seconds_remaining",0)+" sec remaining",16,FG);
+            text(commandList,id,13,MUTED);
+            button(commandList,"Copy review command & open terminal",()->{copy(commandCli()+" approve "+id);finish();});
+            button(commandList,"Copy reject command & open terminal",()->{copy(commandCli()+" reject "+id);finish();});
+        }
+        if(recent.length()>0)text(commandList,"Recent local records (not reviewable)",16,FG);
+        for(int i=0;i<recent.length();i++){
+            JSONObject item=recent.optJSONObject(i);if(item==null)continue;
+            String id=item.optString("id"),state=item.optString("state");
+            if(id.matches("[0-9a-f]{32}")&&Arrays.asList("expired","rejected","finished","running").contains(state))
+                text(commandList,state+" · "+id,13,MUTED);
+        }
+    }
     private JSONObject json(String key,Object value){try{return new JSONObject().put(key,value);}catch(Exception e){return new JSONObject();}}
     private void request(String mode,JSONObject extra,Consumer<JSONObject> done){
         if(busy){toast("Another gateway operation is running");return;}
@@ -517,7 +585,7 @@ public final class McaDashboardActivity extends Activity {
             }
         }catch(Exception e){toast("File operation not verified");}
     }
-    @Override protected void onResume(){super.onResume();active=true;ui.post(tick);if("apikey".equals(page)&&!busy){keyState=null;show("apikey");request("key_status",null,this::onKeyResult);}}
+    @Override protected void onResume(){super.onResume();active=true;nextCommandRefresh=0;ui.post(tick);if("apikey".equals(page)&&!busy){keyState=null;show("apikey");request("key_status",null,this::onKeyResult);}}
     @Override protected void onPause(){active=false;ui.removeCallbacks(tick);if(privateDialog!=null)privateDialog.dismiss();super.onPause();}
     @Override public void onBackPressed(){if(!"home".equals(page))show(parentPage(page));else super.onBackPressed();}
 }
