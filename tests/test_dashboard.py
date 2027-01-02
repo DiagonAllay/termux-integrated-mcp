@@ -160,9 +160,9 @@ class Dashboard(unittest.TestCase):
         self.assertIn('McaAndroidService.disarm();McaProofService.stop(this);',source)
         self.assertIn('private boolean sessionNative=false;',source)
         self.assertIn('private boolean nativeReadOnly=true;',source)
-        self.assertIn('setPositiveButton("Arm locally"',source)
+        self.assertIn('setPositiveButton(direct?"Arm direct commands":"Arm locally"',source)
         self.assertIn('McaAndroidService.validScope(this,chosenScope)',source)
-        self.assertIn('McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly)',source)
+        self.assertIn('McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly,direct)',source)
     def test_cloud_command_queue_has_local_reader_and_terminal_boundary(self):
         root=Path(__file__).resolve().parents[1]
         ui=(root/"overlay/app/src/main/java/com/termux/app/mca/McaDashboardActivity.java").read_text()
@@ -178,6 +178,20 @@ class Dashboard(unittest.TestCase):
         self.assertLess(helper.index('if mode=="local_commands"'),helper.index('fd=os.open(LOCK',helper.index('def main():')))
         self.assertIn('!"local_commands".equals(input.optString("mode"))',client)
         self.assertIn('cloud_engine().local_queue_summary()',helper)
+    def test_direct_mode_is_explicit_local_opt_in_and_not_persisted(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        ui=(root/"McaDashboardActivity.java").read_text()
+        svc=(root/"McaProofService.java").read_text()
+        self.assertIn("private boolean sessionDirect=false;",ui)
+        self.assertIn('setText("Full direct command execution")',ui)
+        self.assertIn('direct?"Arm direct commands":"Arm locally"',ui)
+        self.assertIn('config.bool("readonly")',ui)
+        self.assertIn('sessionDirect=false;updateLive()',ui)
+        self.assertIn('getBooleanExtra("direct_commands",false)',svc)
+        self.assertIn('put("command_mode",directMode?"direct":"manual").put("direct_confirm",directMode?"LOCAL_DIRECT_ARM":"")',svc)
+        self.assertIn('directActive=false;',svc)
+        self.assertNotIn('direct_commands', (root/"McaBootReceiver.java").read_text())
+        self.assertNotIn('direct_commands', (root/"McaSettings.java").read_text())
     def test_extension_is_owner_confirmed_and_same_session_only(self):
         root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
         ui=(root/"McaDashboardActivity.java").read_text()
