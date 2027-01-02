@@ -140,6 +140,22 @@ class Dashboard(unittest.TestCase):
         self.assertIn("closeCodeDialog();code.setText",pairing)
         self.assertIn("busy=true;closeCodeDialog();current=null",pairing)
         self.assertIn("closeCodeDialog();current=null;expiresAt=0;render()",pairing)
+    def test_unified_dashboard_routes_preserve_local_arm_boundary(self):
+        source=(Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca/McaDashboardActivity.java").read_text()
+        for route in ("home","connect","settings","session","commands","gateway","apikey","oauth","tools","service","network","policy","diag","backup"):
+            self.assertIn('case "'+route+'":',source)
+        session=source.split('case "session":',1)[1].split('case "commands":',1)[0]
+        self.assertIn('new String[]{"Choose method","API key","OAuth"}',session)
+        self.assertIn('if(choice==0)',session)
+        self.assertIn('confirmCloudArm(choice==1?"key":"oauth",sessionNative)',session)
+        self.assertNotIn('McaProofService.startCloud',session)
+        self.assertIn('arm.setEnabled(canConfigure)',session)
+        self.assertIn('McaAndroidService.disarm();McaProofService.stop(this);',source)
+        self.assertIn('private boolean sessionNative=false;',source)
+        self.assertIn('private boolean nativeReadOnly=true;',source)
+        self.assertIn('setPositiveButton("Arm locally"',source)
+        self.assertIn('McaAndroidService.validPackage(this,nativePackage)',source)
+        self.assertIn('McaProofService.startCloud(this,auth,nativePackage,nativeReadOnly)',source)
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])
