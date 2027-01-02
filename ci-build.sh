@@ -18,7 +18,7 @@ java -cp "$SCOPE_TEST_TMP" com.termux.app.mca.McaConfigurationTest
 python3 "$ROOT/apply-overlay.py" "$SRC"
 # Retain upstream release config and naming. Request ABI splits; only publish ARM64.
 cd "$SRC"
-TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.9.7 \
+TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.9.8 \
   ./gradlew --no-daemon --console=plain :app:assembleRelease
 APK="$SRC/app/build/outputs/apk/release/termux-app_release_arm64-v8a.apk"
 test -f "$APK"
