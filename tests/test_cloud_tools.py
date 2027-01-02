@@ -109,8 +109,12 @@ class TestCloudTools(unittest.TestCase):
         with self.assertRaises(c.core.ToolError):g.cloud_native_result(client,self.cfg,{"session":self.session,"job":job,"result":out})
     def test_gateway_upgrade_required(self):
         class Client:
-            def request(self,*a):return 200,{"version":1,"marker":g.MARKER,"active":False,"mode":"","seconds":0}
-        with self.assertRaisesRegex(g.Failure,"CLOUD_TOOLS_UPGRADE_REQUIRED"):g.tool_management(Client(),self.cfg)
+            def __init__(self,version):self.version=version
+            def request(self,*a):return 200,{"version":self.version,"marker":g.MARKER,"active":False,"mode":"","seconds":0}
+        for version in (1,2):
+            with self.assertRaisesRegex(g.Failure,"CLOUD_TOOLS_UPGRADE_REQUIRED"):
+                g.tool_management(Client(version),self.cfg)
+        self.assertEqual(g.tool_management(Client(3),self.cfg)["version"],3)
     def test_failed_cloud_arm_disarms(self):
         class Client:
             def request(self,*a):return 404,{}
