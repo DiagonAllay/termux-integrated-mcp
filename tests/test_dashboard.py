@@ -151,7 +151,7 @@ class Dashboard(unittest.TestCase):
         source=(Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca/McaDashboardActivity.java").read_text()
         for route in ("home","connect","settings","session","commands","gateway","apikey","oauth","tools","service","network","policy","diag","backup"):
             self.assertIn('case "'+route+'":',source)
-        session=source.split('case "session":',1)[1].split('case "commands":',1)[0]
+        session=source.split('private void show(String target)',1)[1].split('case "session":',1)[1].split('case "commands":',1)[0]
         self.assertIn('new String[]{"Choose method","API key","OAuth"}',session)
         self.assertIn('if(choice==0)',session)
         self.assertIn('confirmCloudArm(choice==1?"key":"oauth",sessionNative)',session)
@@ -254,7 +254,7 @@ class Dashboard(unittest.TestCase):
         for field in ('"api_key"','"client_secret"','"device_key"','"pair"','"token"'):
             self.assertNotIn(field,obs)
         check=ui.split("private void checkReadiness()",1)[1].split("private void updateKnowledge()",1)[0]
-        self.assertIn('String[] modes={"local","cloud_status","inspect","key_status"}',check)
+        self.assertIn("McaConfiguration.requiredChecks(knowledgeStatus.keySet())",check)
         self.assertIn("McaProofService.running||McaProofService.cloudActive||tunnelActive()",check)
         self.assertNotIn("startCloud",check)
         self.assertNotIn("cloud_start",check)
@@ -270,6 +270,44 @@ class Dashboard(unittest.TestCase):
         self.assertIn("s==null||!running||!cloudActive||s.stopping||remaining<=0",svc)
         self.assertIn("session.tools.contains(id)",ui)
         self.assertIn("Starting / stopping · not confirmed",ui)
+    def test_status_panels_are_outside_scroll_on_all_mca_activities(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        for file,status in (("McaDashboardActivity.java","live=text(header"),("McaPairingActivity.java","status=label(header"),("McaActivity.java","summary=add(header"),("McaTestCredentialsActivity.java","status=add(header")):
+            ui=(root/file).read_text()
+            self.assertIn(status,ui)
+            self.assertLess(ui.index("root.addView(header)"),ui.index("root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1))"))
+            self.assertIn("setContentView(root)",ui)
+            self.assertNotIn("setContentView(scroll)",ui)
+        ui=(root/"McaDashboardActivity.java").read_text()
+        self.assertIn('operation=text(header',ui)
+        self.assertIn('case "commands":detail=queueState',ui)
+        self.assertIn('case "guide":case "knowledge":detail=guideOutcome',ui)
+    def test_policy_read_is_independent_but_mutations_keep_pair_check(self):
+        import contextlib,io
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)
+            cfg=self.cfg
+            policy=dict(revision=0,pair_seconds=7200,access_seconds=1800,refresh_seconds=86400,code_seconds=300,probe_enabled=1)
+            class Client:
+                def __init__(self,*args): pass
+                def request(self,method,url,token,body):
+                    if url.endswith("/device/manage/status"):
+                        return 200,dict(marker=g.MARKER,version=2,settings=policy,counts=dict(requests=0,codes=0,access=0,refresh=0),events={})
+                    if url.endswith("/device/pair/status"):
+                        return 200,dict(marker=g.MARKER,version=1,matches=False,state="available",seconds=7200)
+                    raise AssertionError("unexpected request")
+            # Actual private helper dispatcher; authenticated read only.
+            with patch.multiple(g,LOCK=path/"lock",RECOVERY_PENDING=path/"recovery",ROTATION_PENDING=path/"rotation",PENDING=path/"pairing",REPAIR_PENDING=path/"repair",Client=Client),patch.object(g,"read_config",return_value=cfg):
+                def invoke(mode):
+                    out=io.StringIO()
+                    with patch("sys.stdin",io.StringIO(json.dumps({"mode":mode})+"\n")),contextlib.redirect_stdout(out):g.main()
+                    return json.loads(out.getvalue())
+                result=invoke("policy_status")
+                self.assertTrue(result["ok"]);self.assertEqual(result["settings"],policy)
+                for secret in ("device_key","client_secret","pair"):self.assertNotIn(cfg[secret],json.dumps(result))
+                self.assertEqual(invoke("inspect")["error"],"PAIR_HASH_MISMATCH")
+                self.assertEqual(invoke("settings")["error"],"PAIR_HASH_MISMATCH")
+                self.assertEqual(invoke("revoke")["error"],"PAIR_HASH_MISMATCH")
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])
