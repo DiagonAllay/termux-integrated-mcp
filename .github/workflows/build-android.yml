@@ -2,7 +2,7 @@ name: Build Termux Integrated ARM64
 on:
   workflow_dispatch:
   push:
-    branches: [main, mca-v4.7, mca-v4.8, mca-v4.9, mca-v4.9.1, mca-v4.9.2, mca-v4.9.3, mca-v4.9.4, mca-v4.9.5, mca-v4.9.6, mca-v4.9.7]
+    branches: [main, mca-v4.7, mca-v4.8, mca-v4.9, mca-v4.9.1, mca-v4.9.2, mca-v4.9.3, mca-v4.9.4, mca-v4.9.5, mca-v4.9.6, mca-v4.9.7, mca-v4.9.8]
     paths:
       - '.github/workflows/build-android.yml'
       - 'overlay/**'
