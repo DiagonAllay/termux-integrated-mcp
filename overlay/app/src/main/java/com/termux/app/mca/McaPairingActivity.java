@@ -52,10 +52,12 @@ public final class McaPairingActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(0xff121820);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int p=(int)(20*getResources().getDisplayMetrics().density);
-        body.setPadding(p,p,p,p);scroll.addView(body);setContentView(scroll);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff121820);
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);header.setBackgroundColor(0xff213243);header.setPadding(p,4,p,4);
+        status=label(header,"Checking private gateway…",16);
+        root.addView(header);body.setPadding(p,p,p,p);scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         label("Cloud gateway pairing",24);
         label("Existing Worker + D1 · 30-tool catalog; execute only with local authorization (ping is separate)",15);
-        status=label("Checking private gateway…",18);
         endpoint=label("MCP URL not verified",14);
         copyUrl=button("Copy MCP URL",()->copy("mcp_url"));
         label("OAuth client ID: mca-owner\nScope: mca.probe\nClient authentication: client_secret_post",14);
@@ -79,8 +81,9 @@ public final class McaPairingActivity extends Activity {
         button("Back to MCP controls",this::finish);
         render();
     }
-    private TextView label(String value,int sp){
-        TextView t=new TextView(this);t.setText(value);t.setTextColor(0xffeef2f7);t.setTextSize(sp);t.setPadding(0,10,0,8);body.addView(t);return t;
+    private TextView label(String value,int sp){return label(body,value,sp);}
+    private TextView label(LinearLayout parent,String value,int sp){
+        TextView t=new TextView(this);t.setText(value);t.setTextColor(0xffeef2f7);t.setTextSize(sp);t.setPadding(0,10,0,8);parent.addView(t);return t;
     }
     private Button button(String text,Runnable action){
         Button b=new Button(this);b.setAllCaps(false);b.setText(text);b.setOnClickListener(v->action.run());body.addView(b);return b;
