@@ -16,7 +16,7 @@ public final class McaActivity extends Activity {
     private static final int[][] BUTTON_STATES={{android.R.attr.state_enabled},{}};
     private final Handler handler=new Handler(Looper.getMainLooper());
     private LinearLayout body;
-    private TextView summary,details;
+    private TextView summary,details,fullStatus;
     private Button arm,disarm,pair,stop,start,setup,refresh,credentials;
     private AlertDialog credentialDialog;
     private final Runnable tick=new Runnable(){public void run(){render();handler.postDelayed(this,1500);}};
@@ -29,9 +29,12 @@ public final class McaActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BACKGROUND);
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setBackgroundColor(BACKGROUND);
         int pad=(int)(20*getResources().getDisplayMetrics().density);
-        body.setPadding(pad,pad,pad,pad);scroll.addView(body);setContentView(scroll);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BACKGROUND);
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);header.setBackgroundColor(0xff213243);header.setPadding(pad,4,pad,4);
+        summary=add(header,"Stopped",16);summary.setMaxLines(4);summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        details=add(header,"",14);details.setMaxLines(3);details.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        root.addView(header);body.setPadding(pad,pad,pad,pad);scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         add("Termux MCA · "+McaConfiguration.VERSION+" · Temporary tunnel",24);
-        summary=add("Stopped",18);
         button("Configuration dashboard",()->{startActivity(new Intent(this,McaDashboardActivity.class));finish();});
         button("Cloud gateway pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
         add("Temporary tunnel controls",18);
@@ -43,7 +46,7 @@ public final class McaActivity extends Activity {
         stop=button("Stop & disarm",()->send("stop"));
         refresh=button("Refresh status",()->send("status"));
         add("Connection",20);
-        details=add("",16);
+        fullStatus=add("",14);
         credentials=button("Show private connection details",this::showCredentials);
         pair=button("Generate new pairing code",()->send("pair"));
         arm=button("Arm locally",()->new AlertDialog.Builder(this)
@@ -56,7 +59,8 @@ public final class McaActivity extends Activity {
         button("Return to terminal",()->finish());
         render();
     }
-    private TextView add(String text,int sp){TextView t=new TextView(this);t.setText(text);t.setTextSize(sp);t.setTextColor(TEXT);t.setPadding(0,10,0,10);body.addView(t);return t;}
+    private TextView add(String text,int sp){return add(body,text,sp);}
+    private TextView add(LinearLayout parent,String text,int sp){TextView t=new TextView(this);t.setText(text);t.setTextSize(sp);t.setTextColor(TEXT);t.setPadding(0,10,0,10);parent.addView(t);return t;}
     private Button button(String text,Runnable task){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextColor(new ColorStateList(BUTTON_STATES,new int[]{0xffeff7ff,MUTED}));b.setBackgroundTintList(new ColorStateList(BUTTON_STATES,new int[]{0xff27506a,0xff24303d}));b.setOnClickListener(v->task.run());body.addView(b);return b;}
     private void send(String action){
         Intent i=new Intent(this,McaService.class).setAction(action);
@@ -113,6 +117,7 @@ public final class McaActivity extends Activity {
             boolean active=ready||"connecting".equals(s)||"starting".equals(s)||"installing".equals(s);
             summary.setTextColor(ready?0xff6ee7b7:active?0xfffcd34d:("stopped".equals(s)||"closed".equals(s))?TEXT:0xfffda4af);
             summary.setText((ready?"Public HTTPS verified · "+data.optInt("tools")+" tools":s.replace('_',' '))+"\n"+data.optString("message","")+(ready?"\nAuthenticated initialization: "+data.optInt("mcp_initialize_count")+" · discovery: "+data.optInt("mcp_tools_list_count")+" · safe tool calls: "+data.optInt("mcp_safe_probe_count"):""));
+            fullStatus.setText(summary.getText());
             if(ready){
                 details.setText((data.optBoolean("armed")?"Armed · "+data.optInt("seconds_remaining")+" seconds remaining":"Disarmed")
                     +"\n"+(data.optInt("authenticated_tokens")>0?"Authenticated token issued":"Awaiting OAuth pairing")
