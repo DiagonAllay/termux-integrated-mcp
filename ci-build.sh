@@ -8,6 +8,7 @@ PIN=5b657c6adf4304e5198951ce815fe0205dcac29c
 [[ "$(git -C "$SRC" rev-parse HEAD)" == "$PIN" ]] || { echo "Upstream commit mismatch"; exit 1; }
 python3 "$ROOT/tests/test_gateway_pair_client.py"
 python3 "$ROOT/tests/test_dashboard.py"
+python3 "$ROOT/tests/test_gateway_recovery.py"
 SCOPE_TEST_TMP="$(mktemp -d)"
 trap 'rm -rf "$SCOPE_TEST_TMP"' EXIT
 javac -d "$SCOPE_TEST_TMP" "$ROOT/overlay/app/src/main/java/com/termux/app/mca/McaAppScope.java" "$ROOT/tests/McaAppScopeTest.java"
@@ -15,7 +16,7 @@ java -cp "$SCOPE_TEST_TMP" com.termux.app.mca.McaAppScopeTest
 python3 "$ROOT/apply-overlay.py" "$SRC"
 # Retain upstream release config and naming. Request ABI splits; only publish ARM64.
 cd "$SRC"
-TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.9.3 \
+TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS=1 TERMUX_APP_VERSION_NAME=0.118.3-mca.4.9.4 \
   ./gradlew --no-daemon --console=plain :app:assembleRelease
 APK="$SRC/app/build/outputs/apk/release/termux-app_release_arm64-v8a.apk"
 test -f "$APK"
