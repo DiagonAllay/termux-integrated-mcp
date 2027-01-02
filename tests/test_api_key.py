@@ -30,6 +30,15 @@ class Tests(unittest.TestCase):
         self.assertNotIn(key,json.dumps(g.key_management(client,self.cfg)))
         self.assertNotIn(key,json.dumps(g.local_info(self.cfg)))
         self.assertNotIn("api_key",self.cfg)
+    def test_stable_catalog_verification(self):
+        names=["mobile_ping",*sorted(g.cloud_engine().NAMES)]
+        self.assertEqual(len(names),30)
+        c=KeyClient();c.tools=[{"name":name} for name in names]
+        self.assertTrue(g.rotate_api_key(c,self.cfg,0,30)["active"])
+        for invalid in (names[:-1],names+["mobile_ping"],names[:-1]+["shell"],names[:-1]+[{}]):
+            c=KeyClient();c.tools=[{"name":name} for name in invalid]
+            with self.assertRaisesRegex(g.Failure,"KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN"):
+                g.rotate_api_key(c,self.cfg,0,30)
     def test_validation(self):
         cl=KeyClient()
         for rev,days in ((False,30),(-1,30),(0,31),(0,True)):
