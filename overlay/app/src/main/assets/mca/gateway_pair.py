@@ -610,7 +610,7 @@ def main():
     try:
         action=json.loads(sys.stdin.readline(131073))
         mode=action.get("mode")
-        if mode not in ("status","auto","manual","install","local","inspect","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_extend","cloud_poll","cloud_stop","cloud_native_result","recover","local_commands"): raise Failure("INVALID_ACTION")
+        if mode not in ("status","auto","manual","install","local","inspect","policy_status","settings","revoke","probe","import","rotate_secret","key_status","key_rotate","key_revoke","cloud_status","cloud_start","cloud_extend","cloud_poll","cloud_stop","cloud_native_result","recover","local_commands"): raise Failure("INVALID_ACTION")
         TIMEOUT=action.get("timeout",20)
         if type(TIMEOUT) is not int or TIMEOUT not in (5,10,20,30): raise Failure("INVALID_TIMEOUT")
         # Local queue metadata is independent of network, private gateway
@@ -662,6 +662,10 @@ def main():
             out=cloud_stop(client,cfg,action)
         elif mode=="probe":
             out={"ok":True,"acknowledged":probe_once(client,cfg)}
+        elif mode=="policy_status":
+            # Device-key authenticated, read-only policy evidence. Pairing state
+            # is independent and is still checked by inspect and mutation paths.
+            out={"ok":True,**local_info(cfg),**management(client,cfg)}
         elif mode in ("inspect","settings","revoke"):
             cfg,state=check(client,cfg,"status")
             if mode=="settings":
