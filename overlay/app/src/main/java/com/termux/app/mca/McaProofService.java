@@ -15,12 +15,14 @@ public final class McaProofService extends Service {
     private static final int NOTIFICATION=4816;
     static volatile boolean running=false;
     static volatile boolean cloudActive=false;
+    static volatile boolean directActive=false;
     static volatile int toolResults=0;
     static volatile long cloudUntil=0;
     private static volatile McaProofService activeCloud;
     private volatile boolean extensionRequested;
     private String cloudSession;
     private String cloudAuth;
+    private boolean directMode;
     private String androidPackage="";
     private boolean androidReadOnly=true;
     static volatile String status="Stopped";
@@ -38,12 +40,11 @@ public final class McaProofService extends Service {
         PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,McaDashboardActivity.class),flags);
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,McaProofService.class).setAction("stop"),flags);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(cloudActive?"MCA cloud tools armed":"MCA phone proof listener").setContentText(cloudActive?"Timed local permission • stop to disarm":"Harmless challenge only • tap to manage")
+            .setContentTitle(cloudActive?(directMode?"MCA DIRECT commands armed":"MCA cloud tools armed"):"MCA phone proof listener").setContentText(cloudActive?(directMode?"Direct commands · full Termux permissions · stop to disarm":"Timed local permission • stop to disarm"):"Harmless challenge only • tap to manage")
             .setContentIntent(open).setOngoing(true).addAction(android.R.drawable.ic_menu_close_clear_cancel,"Stop listener",stop).build();
     }
     static void start(Context c){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start"));}catch(Exception e){status="Android blocked service start";}}
-    static void startCloud(Context c,String auth){startCloud(c,auth,"",true);}
-    static void startCloud(Context c,String auth,String pkg,boolean ro){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start_tools").putExtra("auth",auth).putExtra("native_package",pkg).putExtra("native_readonly",ro));}catch(Exception e){status="Android blocked cloud service start";}}
+    static void startCloud(Context c,String auth,String pkg,boolean ro,boolean direct){try{c.startForegroundService(new Intent(c,McaProofService.class).setAction("start_tools").putExtra("auth",auth).putExtra("native_package",pkg).putExtra("native_readonly",ro).putExtra("direct_commands",direct));}catch(Exception e){status="Android blocked cloud service start";}}
     // Only the owner-facing dashboard confirmation calls this. No Intent action,
     // boot receiver, remote tool or timer can request a renewal.
     static McaProofService extensionTarget(){
@@ -68,6 +69,10 @@ public final class McaProofService extends Service {
         if(cloudActive){publish("Previous cloud session stopping");stopSelf();return START_NOT_STICKY;}
         if(cloud){
             cloudAuth=i.getStringExtra("auth");
+            directMode=i.getBooleanExtra("direct_commands",false);
+            if(directMode&&(settings.bool("readonly")||!Arrays.asList(settings.allowedTools().split(",")).containsAll(Arrays.asList("termux_request_command","termux_command_result")))){
+                publish("Direct mode requires both command tools and write permission");stopSelf();return START_NOT_STICKY;
+            }
             androidPackage=i.getStringExtra("native_package");if(androidPackage==null)androidPackage="";
             androidReadOnly=i.getBooleanExtra("native_readonly",true)||settings.bool("readonly");
             if(!androidPackage.isEmpty()&&(!McaAndroidService.connected()||!McaAndroidService.validScope(this,androidPackage))){
@@ -115,11 +120,11 @@ public final class McaProofService extends Service {
             }
             if(tools.length()==0){publish("No extended cloud tools permitted");return;}
             cloudUntil=SystemClock.elapsedRealtime()+seconds*1000L;
-            JSONObject started=McaGatewayClient.execute(this,new JSONObject().put("mode","cloud_start").put("session",cloudSession).put("auth",cloudAuth).put("seconds",seconds).put("tools",tools));
+            JSONObject started=McaGatewayClient.execute(this,new JSONObject().put("mode","cloud_start").put("session",cloudSession).put("auth",cloudAuth).put("seconds",seconds).put("tools",tools).put("command_mode",directMode?"direct":"manual").put("direct_confirm",directMode?"LOCAL_DIRECT_ARM":""));
             if(!started.optBoolean("ok")){publish("Cloud arm not verified · "+McaLogs.safe(started.optString("error")));return;}
             if(!androidPackage.isEmpty())McaAndroidService.arm(cloudSession,androidPackage,androidReadOnly);
-            activeCloud=this;
-            publish("Cloud tools armed ("+cloudAuth+")"+(androidPackage.isEmpty()?"":" · native local approvals"));
+            activeCloud=this;directActive=directMode;
+            publish("Cloud tools armed ("+cloudAuth+") · "+(directMode?"DIRECT commands":"manual commands")+(androidPackage.isEmpty()?"":" · native local approvals"));
             while(!stopping&&!Thread.currentThread().isInterrupted()&&SystemClock.elapsedRealtime()<cloudUntil){
                 if(!settings.eligible(this)){publish("Network changed · cloud tools disarmed");break;}
                 if(extensionRequested){
@@ -129,7 +134,7 @@ public final class McaProofService extends Service {
                         int remaining=extended.optInt("seconds_remaining",0);
                         if(extended.optBoolean("ok")&&remaining>0&&remaining<=300){
                             cloudUntil=Math.max(cloudUntil,SystemClock.elapsedRealtime()+Math.max(0,remaining-1)*1000L);
-                            publish("Cloud tools armed ("+cloudAuth+") · session extended");
+                            publish("Cloud tools armed ("+cloudAuth+") · "+(directMode?"DIRECT commands":"manual commands")+" · session extended");
                         }else publish("Cloud extension not verified · "+McaLogs.safe(extended.optString("error","LOCAL_EXTENSION_FAILED")));
                     }catch(InterruptedException e){throw e;}
                     catch(Exception e){publish("Cloud extension not verified · local helper failed");}
@@ -156,7 +161,7 @@ public final class McaProofService extends Service {
         }catch(InterruptedException ignored){}catch(Exception e){publish("Cloud tools stopped · local helper failed");}
         finally{
             // Disarm before any network cleanup. Stop/revoke never auto-rearms.
-            if(activeCloud==this)activeCloud=null;extensionRequested=false;
+            if(activeCloud==this)activeCloud=null;extensionRequested=false;directActive=false;
             McaAndroidService.disarm();deleteCloudLease();cloudUntil=0;
             Thread.interrupted();
             try{cloudRequest("cloud_stop");}catch(Exception ignored){}
@@ -204,7 +209,7 @@ public final class McaProofService extends Service {
         }
     }
     @Override public void onDestroy(){
-        stopping=true;running=false;if(activeCloud==this)activeCloud=null;extensionRequested=false;McaAndroidService.disarm();deleteCloudLease();Thread t=worker;if(t!=null)t.interrupt();stopForeground(true);
+        stopping=true;running=false;if(activeCloud==this)activeCloud=null;extensionRequested=false;directActive=false;McaAndroidService.disarm();deleteCloudLease();Thread t=worker;if(t!=null)t.interrupt();stopForeground(true);
         if(worker!=null&&!"Listener stopped".equals(status))publish("Stopped");
         if(worker==null)cloudActive=false;
         super.onDestroy();
