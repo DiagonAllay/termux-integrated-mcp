@@ -256,7 +256,7 @@ async function toolStatus(db){
   // Reads also prove that both additive tables exist.
   await row(db,"SELECT slot FROM mca_tool_job WHERE slot=1");
   const session=await row(db,"SELECT s.mode,s.expires FROM mca_tool_session s WHERE s.slot=1 AND "+ACTIVE,now(),now());
-  return response({version:2,marker:MARKER,active:!!session,mode:session?.mode??"",seconds:session?Math.max(0,session.expires-now()):0});
+  return response({version:3,marker:MARKER,active:!!session,mode:session?.mode??"",seconds:session?Math.max(0,session.expires-now()):0});
 }
 async function manageTools(p,db,u,env){
   const t=now(),path=u.pathname;
@@ -387,14 +387,15 @@ async function mcp(req,env,keyMode=false){
   const p=msg.params??{};
   if(!p||typeof p!=="object"||Array.isArray(p))return rpcError(id??null,-32602,"Invalid params");
   if(!("id" in msg))return response(null,202);
-  if(msg.method==="initialize"){await trace(env,"mcp_initialize");return rpc(id,{protocolVersion:PROTOCOLS.includes(p.protocolVersion)?p.protocolVersion:PROTOCOLS[0],capabilities:{tools:{listChanged:false}},serverInfo:{name:"Termux MCA gateway",version:"0.4.8"}});}
+  if(msg.method==="initialize"){await trace(env,"mcp_initialize");return rpc(id,{protocolVersion:PROTOCOLS.includes(p.protocolVersion)?p.protocolVersion:PROTOCOLS[0],capabilities:{tools:{listChanged:false}},serverInfo:{name:"Termux MCA gateway",version:"0.4.9.1"}});}
   if(msg.method==="ping")return rpc(id,{});
   if(msg.method==="tools/list"){
     await trace(env,"mcp_tools_list");
     if(!(await policy(env.DB)).probe_enabled)return rpc(id,{tools:[]});
-    const session=await activeSession(env.DB,keyMode?"key":"oauth");
-    const allowed=session?JSON.parse(session.tools):[];
-    return rpc(id,{tools:[TOOL,...EXTENDED.filter(x=>allowed.includes(x.name))]});
+    // Authenticated capability discovery is independent of the local lease.
+    // DO NOT use this catalog as execution authority. extendedCall, claim, result,
+    // and the phone still enforce the matching lease and per-tool permission.
+    return rpc(id,{tools:[TOOL,...EXTENDED.map(x=>({...x,description:x.description+" Requires a matching active local authorization lease."}))]});
   }
   if(msg.method!=="tools/call")return rpcError(id,-32601,"Method not found");
   if(p.name!==TOOL.name)return await extendedCall(req,env,id,p,keyMode,keyHash);
