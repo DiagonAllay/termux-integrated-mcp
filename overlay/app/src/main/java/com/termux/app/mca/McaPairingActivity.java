@@ -54,7 +54,7 @@ public final class McaPairingActivity extends Activity {
         int p=(int)(20*getResources().getDisplayMetrics().density);
         body.setPadding(p,p,p,p);scroll.addView(body);setContentView(scroll);
         label("Cloud gateway pairing",24);
-        label("Existing Worker + D1 · ping by default, tools only while locally armed",15);
+        label("Existing Worker + D1 · 30-tool catalog; execute only with local authorization (ping is separate)",15);
         status=label("Checking private gateway…",18);
         endpoint=label("MCP URL not verified",14);
         copyUrl=button("Copy MCP URL",()->copy("mcp_url"));
