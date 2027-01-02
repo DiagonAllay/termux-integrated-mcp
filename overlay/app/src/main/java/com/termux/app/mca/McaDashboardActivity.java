@@ -107,7 +107,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ Dashboard",()->show("home"));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9");note("Local management · Cloudflare tools, proof and temporary tunnel");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9.1");note("Local management · Cloudflare tools, proof and temporary tunnel");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 button("Open pairing",()->startActivity(new Intent(this,McaPairingActivity.class)));
                 button("Start phone proof listener",()->{McaProofService.start(this);updateLive();});
@@ -145,7 +145,7 @@ public final class McaDashboardActivity extends Activity {
                 break;
             case "apikey":
                 title("API key authentication");
-                note("Alternative to OAuth on the same Worker and D1. Bearer authentication. Ping by default; additional tools require a separate local arm. OAuth and temporary tunnel are preserved.");
+                note("Alternative to OAuth on the same Worker and D1. Bearer authentication. All 30 tools are discoverable after the gateway upgrade; additional tools require a separate local arm to execute. OAuth and temporary tunnel are preserved.");
                 if(keyState!=null&&keyState.optBoolean("ok")){
                     field("MCP server URL",keyState.optString("api_key_url"));button("Copy API key endpoint",()->copy(keyState.optString("api_key_url")));
                     field("Key status",keyState.optBoolean("active")?"Active · up to "+((keyState.optLong("seconds")+3599)/3600)+" hours remaining":"Not active");
@@ -183,12 +183,12 @@ public final class McaDashboardActivity extends Activity {
                 button("Arm Android + OAuth tools",()->confirmCloudArm("oauth",true));
                 button("Open selected app locally",()->{try{Intent launch=getPackageManager().getLaunchIntentForPackage(nativePackage);if(launch!=null&&McaAndroidService.validPackage(this,nativePackage))startActivity(launch);else toast("Choose an app first");}catch(Exception e){toast("App launch unavailable");}});
                 button("Stop & disarm",()->{McaProofService.stop(this);McaAndroidService.disarm();updateLive();});
-                note("Android 14+ for safe window screenshots. Use Check cloud tool support and Upgrade existing gateway on the Cloudflare tools page before arming. Refresh MCP tool discovery while armed. The connection URL and credentials are unchanged.");
+                note("Android 14+ for safe window screenshots. Use Check cloud tool support and Upgrade existing gateway on the Cloudflare tools page before arming. Discover all 30 tools even while disarmed after upgrading the gateway. Arm only for execution. The connection URL and credentials are unchanged.");
                 break;
             case "cloud":
                 title("Cloudflare tools");live=text("",16,ACCENT);updateLive();
-                note("The existing Worker and D1 relay scoped tool arguments and results. Data can pass through Cloudflare storage; do not put secrets in tool arguments or results. No permanent remote grant or unrestricted Android access is granted.");
-                if(cloudState!=null&&cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.9 ready · disarmed");
+                note("The existing Worker and D1 relay scoped tool arguments and results. The authenticated tool catalog is stable; discovery does not grant permission to execute. Data can pass through Cloudflare storage; do not put secrets in tool arguments or results. No permanent remote grant or unrestricted Android access is granted.");
+                if(cloudState!=null&&cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.9.1 ready · disarmed · 30-tool catalog");
                 else if(cloudState!=null)note("Not verified · "+McaLogs.safe(cloudState.optString("error")));
                 button("Check cloud tool support",()->request("cloud_status",null,r->{cloudState=r;show("cloud");}));
                 button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
@@ -327,7 +327,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.9\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.9.1\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
