@@ -13,7 +13,7 @@ final class McaGatewayClient {
     static synchronized JSONObject execute(Context c,JSONObject input)throws Exception{
         if(Thread.currentThread().isInterrupted())return error("CANCELLED");
         McaSettings settings=new McaSettings(c);
-        if(!"local".equals(input.optString("mode"))&&!settings.eligible(c))return error("NETWORK_POLICY_WAIT");
+        if(!"local".equals(input.optString("mode"))&&!"local_commands".equals(input.optString("mode"))&&!settings.eligible(c))return error("NETWORK_POLICY_WAIT");
         input.put("timeout",settings.number("timeout"));
         File files=c.getFilesDir(),home=new File(files,"home"),prefix=new File(files,"usr"),dir=new File(files,"mca-pairing");
         File python=new File(prefix,"bin/python");
