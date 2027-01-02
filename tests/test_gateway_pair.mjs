@@ -21,6 +21,11 @@ async function req(path,method="GET",body,token,options={}){
  return worker.fetch(new Request(base+path,{method,headers,body:data}),env);
 }
 const rpc=(method,params={},id=1)=>({jsonrpc:"2.0",id,method,params});
+const workerSource=readFileSync(new URL("../overlay/app/src/main/assets/mca/gateway_pair_worker.mjs",import.meta.url),"utf8");
+const extended=JSON.parse(workerSource.split("const EXTENDED=")[1].split(";\n")[0]);
+const android=JSON.parse(readFileSync(new URL("../overlay/app/src/main/assets/mca/android_tools.json",import.meta.url),"utf8"));
+const catalogNames=["mobile_ping",...extended.map(x=>x.name),...android.map(x=>x.name)];
+assert.equal(catalogNames.length,30);assert.equal(new Set(catalogNames).size,30);
 const authorize=new URLSearchParams({client_id:"mca-owner",redirect_uri:redirect,response_type:"code",resource:base+"/mcp",scope,state:"opaque-state",code_challenge_method:"S256",code_challenge:b64(verifier)});
 assert.equal((await req("/health")).status,200);
 const challenge=await req("/mcp","POST",rpc("initialize"));
@@ -43,7 +48,7 @@ const tokens=await tokResponse.json();assert.equal(tokens.scope,scope);
 assert.equal((await req("/token","POST",new URLSearchParams(grant))).status,400);
 const access=tokens.access_token;
 assert.equal((await req("/mcp","POST",rpc("initialize",{protocolVersion:"2025-11-25"}),access)).status,200);
-const listing=await (await req("/mcp","POST",rpc("tools/list"),access)).json();assert.deepEqual(listing.result.tools.map(x=>x.name),["mobile_ping"]);
+const listing=await (await req("/mcp","POST",rpc("tools/list"),access)).json();assert.deepEqual(listing.result.tools.map(x=>x.name),catalogNames);
 assert.equal((await req("/mcp","POST",rpc("tools/call",{name:"termux_request_command",arguments:{}}),access)).status,200);
 const bad=await (await req("/mcp","POST",rpc("tools/call",{name:"termux_request_command",arguments:{}}),access)).json();assert.equal(bad.error.code,-32602);
 const pending=req("/mcp","POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),access);
@@ -158,7 +163,7 @@ const keyList=async token=>await(await req(keyPath,"POST",rpc("tools/list"),toke
 assert.deepEqual((await keyList(apiKey)).result.tools,[]); // inherits existing probe disable
 const keyDenied=await(await req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),apiKey)).json();assert.equal(keyDenied.result.isError,true);
 db.prepare("UPDATE gateway_policy SET probe_enabled=1 WHERE id=1").run();
-assert.deepEqual((await keyList(apiKey)).result.tools.map(x=>x.name),["mobile_ping"]);
+assert.deepEqual((await keyList(apiKey)).result.tools.map(x=>x.name),catalogNames);
 assert.equal((await(await req(keyPath,"POST",rpc("tools/call",{name:"termux_request_command",arguments:{}}),apiKey)).json()).error.code,-32602);
 assert.equal((await(await req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{cmd:"anything"}}),apiKey)).json()).error.code,-32602);
 const keyPing=req(keyPath,"POST",rpc("tools/call",{name:"mobile_ping",arguments:{}}),apiKey);
@@ -196,10 +201,15 @@ assert.equal((await req(routeTools+"arm","POST",toolSpec,access)).status,401);
 assert.equal((await req(routeTools+"arm","POST",{...toolSpec,seconds:301},key)).status,400);
 assert.equal((await req(routeTools+"arm","POST",{...toolSpec,tools:["shell"]},key)).status,400);
 assert.equal((await (await call("termux_capabilities",{})).json()).result.isError,true);
+const beforeArm=(await keyList(replacement)).result.tools;
+assert.deepEqual(beforeArm.map(x=>x.name),catalogNames);
+assert.equal((await(await call("android_read_screen",{})).json()).result.isError,true);
+assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
+assert.equal((await req(keyPath,"POST",rpc("tools/list"))).status,401);
 assert.equal((await req(routeTools+"arm","POST",toolSpec,key)).status,200);
 assert.equal((await req(routeTools+"arm","POST",{...toolSpec,session:"a2".repeat(32)},key)).status,409);
-assert.deepEqual((await keyList(replacement)).result.tools.map(x=>x.name),["mobile_ping",...toolSpec.tools]);
-assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools.map(x=>x.name),["mobile_ping"]);
+assert.deepEqual((await keyList(replacement)).result.tools,beforeArm);
+assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools,beforeArm);
 assert.equal((await (await call("termux_capabilities",{},access,"/mcp")).json()).result.isError,true);
 assert.equal((await (await call("termux_read_text",{path:"file"})).json()).result.isError,true);
 assert.equal((await (await call("termux_create_text",{path:"x",text:"x",overwrite:true})).json()).error.code,-32602);
@@ -237,7 +247,7 @@ assert.ok(oj?.claim);assert.equal((await req(routeTools+"result","POST",{session
 assert.deepEqual((await(await oauthWork).json()).result,out);
 db.prepare("UPDATE mca_tool_session SET expires=? WHERE slot=1").run(t()-1);
 assert.equal((await req(routeTools+"poll","POST",{session:oauthArm.session},key)).status,409);
-assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools.map(x=>x.name),["mobile_ping"]);
+assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools.map(x=>x.name),catalogNames);
 console.log("V4.8 tool relay passed: lease, auth-mode isolation, input schema, disabled tools, one active job, claim/replay, revocation, OAuth path, expiry, no retained completed job.");
 
 // V4.9 typed screenshot result and scope; fake MIME fixture tests transport, not camera.
@@ -246,9 +256,9 @@ const nativeSpec={session:nativeSession,seconds:60,mode:"key",tools:["android_re
 const nativeKeyStatus=await keyStatus();
 assert.equal((await req(kroute+"rotate","POST",{revision:nativeKeyStatus.revision,hash:hash(replacement),days:7},key)).status,200);
 assert.equal((await req(routeTools+"status","POST",{},key)).status,200);
-assert.equal((await (await req(routeTools+"status","POST",{},key)).json()).version,2);
+assert.equal((await (await req(routeTools+"status","POST",{},key)).json()).version,3);
 assert.equal((await req(routeTools+"arm","POST",nativeSpec,key)).status,200);
-assert.deepEqual((await keyList(replacement)).result.tools.map(x=>x.name),["mobile_ping",...nativeSpec.tools]);
+assert.deepEqual((await keyList(replacement)).result.tools.map(x=>x.name),catalogNames);
 assert.equal((await(await call("android_tap",{snapshot:"b".repeat(32),element:180})).json()).error.code,-32602);
 assert.equal((await(await call("android_type",{snapshot:"b".repeat(32),element:0,text:"test"})).json()).result.isError,true);
 let shot=call("android_screenshot",{}),nj;
@@ -267,4 +277,11 @@ assert.equal((await req(routeTools+"result","POST",{...nativeAck,id:nj.id,claim:
 assert.deepEqual((await(await read).json()).result,out);
 assert.equal((await req(routeTools+"stop","POST",{session:nativeSession},key)).status,200);
 assert.equal((await(await call("android_screenshot",{})).json()).result.isError,true);
+assert.deepEqual((await keyList(replacement)).result.tools,beforeArm);
+assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
+db.prepare("UPDATE gateway_policy SET probe_enabled=0, revision=revision+1 WHERE id=1").run();
+assert.deepEqual((await keyList(replacement)).result.tools,[]);
+assert.equal((await(await call("android_read_screen",{})).json()).result.isError,true);
+assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
+console.log("V4.9.1 permanent authenticated catalog passed: 30 tools before/after leases, both auth modes, no queue while disarmed, global disable preserved.");
 console.log("V4.9 native relay passed: typed image, encrypted storage, tool-specific image admission, auth and lease, schema, disarm.");
