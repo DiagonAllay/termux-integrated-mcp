@@ -20,6 +20,24 @@ public final class McaProofService extends Service {
     static volatile long cloudUntil=0;
     private static volatile McaProofService activeCloud;
     private volatile boolean extensionRequested;
+    // Non-secret observation of the exact lease, used only by the configuration guide.
+    private volatile Set<String> confirmedTools=Collections.emptySet();
+    static final class SessionView {
+        final String auth; final boolean direct,nativeScoped,nativeReadOnly;
+        final Set<String> tools; final long seconds;
+        SessionView(McaProofService service,long seconds){
+            this.auth=service.cloudAuth;this.direct=service.directMode;
+            this.nativeScoped=!service.androidPackage.isEmpty();this.nativeReadOnly=service.androidReadOnly;
+            this.tools=service.confirmedTools;this.seconds=seconds;
+        }
+    }
+    static SessionView confirmedSession(){
+        McaProofService s=activeCloud;
+        long remaining=cloudUntil-SystemClock.elapsedRealtime();
+        if(s==null||!running||!cloudActive||s.stopping||remaining<=0)return null;
+        SessionView view=new SessionView(s,(remaining+999)/1000);
+        return activeCloud==s&&!s.stopping&&running?view:null;
+    }
     private String cloudSession;
     private String cloudAuth;
     private boolean directMode;
@@ -123,6 +141,9 @@ public final class McaProofService extends Service {
             JSONObject started=McaGatewayClient.execute(this,new JSONObject().put("mode","cloud_start").put("session",cloudSession).put("auth",cloudAuth).put("seconds",seconds).put("tools",tools).put("command_mode",directMode?"direct":"manual").put("direct_confirm",directMode?"LOCAL_DIRECT_ARM":""));
             if(!started.optBoolean("ok")){publish("Cloud arm not verified · "+McaLogs.safe(started.optString("error")));return;}
             if(!androidPackage.isEmpty())McaAndroidService.arm(cloudSession,androidPackage,androidReadOnly);
+            Set<String> granted=new LinkedHashSet<>();
+            for(int i=0;i<tools.length();i++)granted.add(tools.getString(i));
+            confirmedTools=Collections.unmodifiableSet(granted);
             activeCloud=this;directActive=directMode;
             publish("Cloud tools armed ("+cloudAuth+") · "+(directMode?"DIRECT commands":"manual commands")+(androidPackage.isEmpty()?"":" · native local approvals"));
             while(!stopping&&!Thread.currentThread().isInterrupted()&&SystemClock.elapsedRealtime()<cloudUntil){
