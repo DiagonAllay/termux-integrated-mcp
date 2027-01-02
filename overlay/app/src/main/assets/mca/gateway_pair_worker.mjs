@@ -278,6 +278,12 @@ async function manageTools(p,db,u,env){
   }
   const s=await row(db,"SELECT s.id,s.tools,s.mode FROM mca_tool_session s WHERE s.slot=1 AND s.id=? AND "+ACTIVE,p.session,t,t);
   if(!s)return response({error:"disarmed"},409);
+  if(path==="/device/tools/extend"&&Object.keys(p).length===2&&p.seconds===300){
+    // Device-key authenticated only. Keep the exact session, mode, scope and
+    // policy/auth generations. A revoked or expired session cannot be revived.
+    const renewed=await row(db,"UPDATE mca_tool_session AS s SET expires=MAX(expires,?) WHERE s.slot=1 AND s.id=? AND "+ACTIVE+" RETURNING id",t+300,p.session,t,t);
+    return renewed?response({ok:true,session:p.session,seconds:300}):response({error:"disarmed"},409);
+  }
   if(path==="/device/tools/poll"&&Object.keys(p).length===1){
     await run(db,"DELETE FROM mca_tool_job WHERE expires<=?",t);
     const claim=random();
