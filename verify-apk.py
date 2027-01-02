@@ -14,8 +14,8 @@ def verify(apk, aapt):
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     if not re.search(r"^package: name='com\.termux' ", badging, re.M):
         raise ValueError("Unexpected APK package name.")
-    if not re.search(r"^package: name='com\.termux' versionCode='1013' versionName='0\.118\.3-mca\.4\.9\.1'", badging, re.M):
-        raise ValueError("Expected V4.9.1 version and incremented update code.")
+    if not re.search(r"^package: name='com\.termux' versionCode='1014' versionName='0\.118\.3-mca\.4\.9\.2'", badging, re.M):
+        raise ValueError("Expected V4.9.2 version and incremented update code.")
     if not re.search(r"^native-code: 'arm64-v8a'\s*$", badging, re.M):
         raise ValueError("Expected ARM64-only ABI split.")
     manifest = subprocess.check_output([aapt, "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
@@ -58,7 +58,7 @@ def verify(apk, aapt):
                 raise ValueError("Native component is not AArch64 ELF64: "+library)
         dex_paths=[n for n in names if re.fullmatch(r"classes\d*\.dex",n)]
         if not dex_paths: raise ValueError("No DEX.")
-        for marker in ("Termux MCA · V4.9.1","One-time connection test","Show private pairing code","Screenshots allowed on normal pages;","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1","MCA_ALLOWED_TOOLS","MCA_ARM_MINUTES","API key authentication","Private API key","Cloudflare tools","Arm API key tools","Android interaction","Approve once","android_read_screen"):
+        for marker in ("Termux MCA · V4.9.2","One-time connection test","Show private pairing code","Screenshots allowed on normal pages;","public_probe.py","gateway_pair.py","MCA_LOCAL_SETTINGS_V1","MCA_ALLOWED_TOOLS","MCA_ARM_MINUTES","API key authentication","Private API key","Cloudflare tools","Arm selected session","Include Android interaction","Approve once","android_read_screen"):
             if not any(marker.encode("utf-8") in z.read(n) for n in dex_paths):
                 raise ValueError("Missing compiled integration marker: "+marker)
         for p in sorted(list(ASSETS.glob("*.py"))+list(ASSETS.glob("*.mjs"))+list(ASSETS.glob("*.json"))):
