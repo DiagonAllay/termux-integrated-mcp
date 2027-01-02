@@ -22,6 +22,26 @@ public final class McaDashboardActivity extends Activity {
     private static final int EXPORT=4601,IMPORT=4602;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private McaSettings config;
+    private final McaConfiguration knowledge=new McaConfiguration(McaSettings.TOOLS,McaSettings.WRITE,McaAndroidService.TOOLS);
+    private int topicIndex=1,goalIndex;
+    private final Map<String,TextView> knowledgeStatus=new LinkedHashMap<>();
+    private TextView knowledgeSummary;
+    private String renderedAuth="";
+    private final Map<String,Observation> observations=new HashMap<>();
+    private static final long OBSERVATION_MS=90000L;
+    private static final class Observation {
+        final long time=SystemClock.elapsedRealtime();
+        final boolean ok,active;
+        final int seconds,policy,version;
+        final String error,state;
+        Observation(JSONObject j){
+            ok=j.optBoolean("ok");active=j.optBoolean("active");seconds=j.optInt("seconds",0);
+            JSONObject settings=j.optJSONObject("settings");
+            policy=settings==null?-1:settings.optInt("probe_enabled",-1);
+            version=j.optInt("version",-1);error=McaLogs.safe(j.optString("error"));
+            state=j.optString("state");
+        }
+    }
     private LinearLayout body;
     private ScrollView scroll;
     private TextView live,operation;
@@ -40,7 +60,7 @@ public final class McaDashboardActivity extends Activity {
     private long nextCommandRefresh;
     private int generation;
     private AlertDialog privateDialog;
-    private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();if("commands".equals(page)&&SystemClock.elapsedRealtime()>=nextCommandRefresh)refreshCommands();ui.postDelayed(this,1500);}};
+    private final Runnable tick=new Runnable(){public void run(){if(!active)return;updateLive();updateKnowledge();if("commands".equals(page)&&SystemClock.elapsedRealtime()>=nextCommandRefresh)refreshCommands();ui.postDelayed(this,1500);}};
     @Override public void onCreate(Bundle s){
         super.onCreate(s);
         config=new McaSettings(this);
@@ -96,7 +116,8 @@ public final class McaDashboardActivity extends Activity {
         if(live!=null){
             String tunnel="Stopped";
             try{JSONObject s=new JSONObject(McaService.state);tunnel=s.optString("status","stopped")+" · "+s.optInt("tools",0)+" listed tools";}catch(Exception ignored){}
-            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(McaProofService.cloudActive?"Active · "+Math.max(0,(McaProofService.cloudUntil-SystemClock.elapsedRealtime())/1000)+" sec · "+(McaProofService.directActive?"DIRECT commands":"manual commands")+" · "+McaProofService.toolResults+" results":"Disarmed")+"\nTemporary tunnel: "+tunnel);
+            McaProofService.SessionView confirmed=McaProofService.confirmedSession();
+            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(confirmed!=null?"Active · "+confirmed.seconds+" sec · "+(confirmed.direct?"DIRECT commands":"manual commands")+" · "+McaProofService.toolResults+" results":McaProofService.cloudActive?"Starting / stopping · not confirmed":"Disarmed")+"\nTemporary tunnel: "+tunnel);
         }
     }
     private void confirmCloudArm(String auth,boolean nativeMode){
@@ -125,7 +146,7 @@ public final class McaDashboardActivity extends Activity {
     }
     private String parentPage(String target){
         if(Arrays.asList("apikey","oauth","gateway").contains(target))return "connect";
-        if(Arrays.asList("tools","service","network","policy","backup").contains(target))return "settings";
+        if(Arrays.asList("connect","tools","service","network","policy","backup","knowledge").contains(target))return "settings";
         return "home";
     }
     private void confirmExtend(){
@@ -156,43 +177,43 @@ public final class McaDashboardActivity extends Activity {
         try{Intent launch=getPackageManager().getLaunchIntentForPackage(nativePackage);if(launch!=null&&McaAndroidService.validPackage(this,nativePackage))startActivity(launch);else toast("Choose an app first");}catch(Exception e){toast("App launch unavailable");}
     }
     private void show(String target){
-        generation++;page=target;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;accessibilityState=null;commandList=null;commandStatus=null;
+        generation++;page=target;knowledgeStatus.clear();knowledgeSummary=null;body.removeAllViews();scroll.scrollTo(0,0);live=null;operation=null;accessibilityState=null;commandList=null;commandStatus=null;
         if(!"home".equals(target))button("‹ "+("connect".equals(parentPage(target))?"Connection":"settings".equals(parentPage(target))?"Settings":"Dashboard"),()->show(parentPage(target)));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9.6");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · "+McaConfiguration.VERSION);note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 row("Start an authorized session","Select API key or OAuth, access scope and duration","session");
                 button("Extend active session",this::confirmExtend);
                 Button stop=button("Stop & disarm all sessions",this::stopAll);
                 stop.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff71383b));
-                row("Connection setup","Gateway status, API key and OAuth credentials","connect");
+                row("Configuration guide","Choose an objective and check its dependencies","guide");
                 row("Diagnostics","Redacted gateway and device status","diag");
                 row("Local command approval","Show pending cloud commands and review locally","commands");
-                row("Settings","Tools, permissions, network, proof, tunnel and maintenance","settings");
+                row("Configuration","Connection, permissions, security and maintenance","settings");
                 button("Return to Termux terminal",this::finish);
                 break;
             case "connect":
                 title("Connection setup");
                 note("Both authentication methods use the same existing Worker and D1. Discovery does not arm the phone.");
                 if(cloudState==null)field("Gateway support","Not checked");
-                else if(cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"V4.9.1 ready · disarmed · 30-tool catalog");
+                else if(cloudState.optBoolean("ok"))field("Gateway support",cloudState.optBoolean("active")?"Armed on server · "+cloudState.optString("mode"):"Extended relay v3 supported · last check disarmed");
                 else note("Not verified · "+McaLogs.safe(cloudState.optString("error")));
-                button("Check cloud tool support",()->request("cloud_status",null,r->{cloudState=r;show("connect");}));
                 row("API key authentication","Recommended for simple setup · /mcp-key","apikey");
                 row("OAuth & pairing","One-time code and OAuth credentials · /mcp","oauth");
-                row("Gateway & connection profile","Worker, D1 and account configuration","gateway");
-                button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
-                note("Only upgrade if the support check requires it. After connecting in ChatGPT, check the tool list; all 30 should be discoverable even while disarmed.");
+                row("Gateway & connection profile","Worker, D1, support check and maintenance","gateway");
+                note("The gateway support check does not prove discovery by the connected ChatGPT client. Use Gateway & profile for maintenance.");
                 break;
             case "settings":
-                title("Settings");
+                title("Configuration");
+                row("Configuration guide","Readiness and missing requirements by objective","guide");
+                row("All settings and relationships","Browse the unified configuration knowledge by topic","knowledge");
+                row("Connection setup","Gateway, authentication and pairing","connect");
                 row("Tools & permissions","Configure allowed tools and read-only restrictions","tools");
                 row("Connection & service","Proof listener, background preferences, temporary tunnel","service");
                 row("Network","Network policy and retry settings","network");
                 row("Security & gateway policy","Server lifetimes, access revocation and proof permission","policy");
                 row("Backup & maintenance","Non-secret local settings and recovery","backup");
-                row("Local command approval","Review pending commands in Termux","commands");
                 opt("Advanced settings","advanced",true);
                 break;
             case "gateway":
@@ -204,6 +225,8 @@ public final class McaDashboardActivity extends Activity {
                     note("Worker and database identity are checked during authenticated upgrade. A local filename is not proof of live connection.");
                 }else note("Profile: "+McaLogs.safe(profile.optString("error")));
                 button("Read configured profile",()->request("local",null,r->{profile=r;show("gateway");}));
+                button("Check cloud tool support",()->request("cloud_status",null,r->{cloudState=r;show("gateway");}));
+                if(cloudState!=null)note(cloudState.optBoolean("ok")?"Extended relay v3 verified at last check":"Not verified · "+McaLogs.safe(cloudState.optString("error")));
                 text("Cloudflare account ID",15,FG);
                 EditText account=new EditText(this);account.setTextColor(FG);account.setHintTextColor(MUTED);account.setHint("32 hexadecimal characters");account.setSingleLine(true);account.setSaveEnabled(false);account.setText(config.account());body.addView(account);
                 button("Save account ID",()->{String s=account.getText().toString().trim();if(s.isEmpty()||s.matches("[0-9A-Fa-f]{32}")){config.p.edit().putString("account",s).apply();toast("Saved locally");}else toast("Invalid account ID");});
@@ -231,7 +254,7 @@ public final class McaDashboardActivity extends Activity {
                         .setPositiveButton("Revoke",(d,w)->{try{request("key_revoke",new JSONObject().put("revision",revision).put("confirm","REVOKE"),this::onKeyResult);}catch(Exception ignored){}}).setNegativeButton("Cancel",null).show());
                 }else if(keyState!=null)note("Not verified · "+McaLogs.safe(keyState.optString("error")));
                 button("Check API key status",()->request("key_status",null,this::onKeyResult));
-                button("Upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                row("Gateway maintenance","Check support or upgrade the existing Worker","gateway");
                 note("In ChatGPT, choose Server URL, API key and Bearer if offered. Paste the generated key into the credential field, never the URL. If lost or a request times out, check status and generate a replacement.");
                 break;
             case "session":
@@ -307,7 +330,7 @@ public final class McaDashboardActivity extends Activity {
                 break;
             case "oauth":
                 title("OAuth & pairing");button("Pairing code, countdown and private credentials",()->startActivity(new Intent(this,McaPairingActivity.class)));
-                opt("Auto-renew expired unused codes","auto",true);
+                note("Manage auto-renew and the private pairing code in the pairing screen.");
                 numbers("Pairing status check interval","pair_poll","sec",true);
                 note("Used or locked codes require manual renewal. Background renew checks run only if the proof listener is active and enabled in Connection & service.");
                 field("Client ID","mca-owner");button("Copy client ID",()->copy("mca-owner"));
@@ -329,7 +352,7 @@ public final class McaDashboardActivity extends Activity {
                 title("Connection & service");live=text("",16,ACCENT);updateLive();
                 button("Start foreground proof listener",()->{McaProofService.start(this);updateLive();});
                 button("Stop foreground proof listener",()->{McaProofService.stop(this);updateLive();});
-                opt("Automatically retry proof connection","reconnect",true);
+                row("Network & retry settings","Shared network policy for proof and cloud requests","network");
                 opt("Start proof listener after device boot","boot",true);
                 opt("Renew expired unused codes in background","background_renew",true);
                 numbers("Phone proof polling interval","proof_poll","sec",true);
@@ -354,20 +377,22 @@ public final class McaDashboardActivity extends Activity {
                 if(!editable)button("Stop and disarm temporary tunnel",()->startService(new Intent(this,McaService.class).setAction("stop")));
                 if(McaProofService.cloudActive)button("Stop & disarm cloud tools",()->McaProofService.stop(this));
                 if(!editable)button("Refresh edit availability",()->show("tools"));
-                numbers("Local arm duration","arm","min",editable);
                 opt("Restrict armed sessions to read-only tools","readonly",editable);
                 note("Local arming is required where existing tools require it. Manual command requests require separate interactive approval in Termux. Direct commands require an explicit local session authorization.");
                 button("Return to authorized session",()->show("session"));
                 if(config.bool("advanced")){
                     String lastGroup="";
                     for(String tool:McaSettings.TOOLS){
-                        String group=tool.startsWith("mobile_")?"Mobile":tool.startsWith("termux_command_")||tool.equals("termux_request_command")?"Local command queue":
-                            McaSettings.WRITE.contains(tool)?"Termux actions":"Termux information & files";
+                        String group=McaConfiguration.group(tool);
                         if(!group.equals(lastGroup)){text(group,18,ACCENT);lastGroup=group;}
                         Switch s=new Switch(this);s.setText(tool.replace('_',' '));s.setTextColor(FG);s.setPadding(0,dp(4),0,dp(4));s.setChecked(config.tool(tool));s.setEnabled(editable);body.addView(s);
                         s.setOnCheckedChangeListener((v,b)->{if(!tunnelActive()&&!McaProofService.cloudActive)config.p.edit().putBoolean("tool_"+tool,b).apply();else{v.setEnabled(false);toast("Stop tunnel first");}});
                     }
                 }else button("Show individual tools",()->{config.p.edit().putBoolean("advanced",true).apply();show("tools");});
+                text("Android tools · 9",18,ACCENT);
+                note("Native permissions are scoped to the local session, not persistent tool switches. Android interaction and read-only options determine their effective grant.");
+                for(String tool:McaAndroidService.TOOLS)text(tool,13,MUTED);
+                button("Configure Android session scope",()->show("session"));
                 break;
             case "policy":
                 title("Security & gateway policy");
@@ -395,11 +420,22 @@ public final class McaDashboardActivity extends Activity {
                             .setPositiveButton("Revoke",(d,w)->request("revoke",json("confirm","REVOKE"),r->{managed=r;show("policy");})).setNegativeButton("Cancel",null).show());
                     }
                 }else if(managed!=null)note("Not verified: "+McaLogs.safe(managed.optString("error")));
-                button("Enable / upgrade dashboard gateway endpoint",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                row("Gateway maintenance","Upgrade or recover the existing gateway","gateway");
                 note("TLS, exact callback, PKCE, single-use pairing and device-key authentication remain required. Manual approval is the default; direct command mode requires a separate explicit local arm.");
+                break;
+            case "guide":
+                title("Configuration guide");
+                note("Choose a goal. Its linked requirements are drawn from the same configuration model as the settings views.");
+                renderKnowledge(true);
+                break;
+            case "knowledge":
+                title("Settings and relationships");
+                note("One definition per setting. Topics are linked views of existing controls, not copied configuration values.");
+                renderKnowledge(false);
                 break;
             case "diag":
                 title("Diagnostics");live=text("",16,ACCENT);updateLive();
+                row("Configuration guide","Check the actual prerequisites for a capability","guide");
                 button("Run authenticated gateway status check",()->request("inspect",null,r->{managed=r;show("diag");}));
                 if(managed!=null&&managed.optBoolean("ok")){
                     field("Gateway","Authenticated · "+managed.optString("state"));
@@ -418,16 +454,201 @@ public final class McaDashboardActivity extends Activity {
                 button("Import local settings",()->{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services before restoring");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);});
                 button("Restore local defaults",()->new AlertDialog.Builder(this).setTitle("Reset local dashboard settings?").setMessage("Stops are required first. Gateway credentials and server policy are retained. Background and boot switches are reset.")
                     .setPositiveButton("Reset",(d,w)->{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services first");return;}config.p.edit().clear().putBoolean("migrated_v45",true).apply();show("backup");}).setNegativeButton("Cancel",null).show());
-                button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
-                if(profile==null||!profile.optBoolean("ok")){
-                    note("Lost local profile after reinstall? Recover using Cloudflare owner access. Existing API-key record and endpoint are retained. Old OAuth grants and remote sessions are revoked.");
-                    button("Recover existing gateway",this::recoverGateway);
-                }
-                if(config.bool("advanced"))button("Import verified gateway profile",this::importProfile);
+                row("Gateway recovery & upgrade","Existing gateway identity and protected profile recovery","gateway");
                 note("Termux files, existing APK data and original private gateway configuration are not deleted.");
                 break;
         }
         operation=text(busy?"Working…":"",14,ACCENT);
+    }
+    private void observe(String mode,JSONObject result){
+        if(!active)return;
+        // Extract bounded metadata only; never retain a credential or a tool payload.
+        Observation observed=new Observation(result);
+        if("local".equals(mode)||"recover".equals(mode)||"import".equals(mode))observations.put("profile",observed);
+        if("local".equals(mode))profile=result;
+        if("cloud_status".equals(mode))cloudState=result;
+        if("inspect".equals(mode))managed=result;
+        if("cloud_status".equals(mode))observations.put("gateway",observed);
+        if(Arrays.asList("inspect","settings","revoke").contains(mode))observations.put("policy",observed);
+        if(Arrays.asList("key_status","key_rotate","key_revoke").contains(mode))observations.put("key",observed);
+        if("key_status".equals(mode))keyState=result;
+    }
+    private Observation recent(String key){
+        Observation o=observations.get(key);
+        return o!=null&&McaConfiguration.fresh(SystemClock.elapsedRealtime(),o.time,OBSERVATION_MS)?o:null;
+    }
+    private McaConfiguration.Fact observed(String key,String yes){
+        Observation o=recent(key);
+        if(o==null)return McaConfiguration.unknown("Not recently checked; use Check gateway readiness");
+        return o.ok?McaConfiguration.ready(yes):McaConfiguration.action("Check failed · "+o.error);
+    }
+    private String authFor(McaProofService.SessionView session){
+        return session==null?sessionAuth:session.auth;
+    }
+    private void renderKnowledge(boolean guide){
+        String[] choices=guide?new String[knowledge.goals.size()]:McaConfiguration.TOPICS;
+        if(guide)for(int i=0;i<choices.length;i++)choices[i]=knowledge.goals.get(i).label;
+        final int selected=guide?goalIndex:topicIndex;
+        Spinner choice=selector(guide?"Objective":"Topic",choices,selected);
+        choice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onNothingSelected(AdapterView<?> p){}
+            public void onItemSelected(AdapterView<?> p,View v,int i,long id){
+                if(i==(guide?goalIndex:topicIndex))return;
+                if(guide)goalIndex=i;else topicIndex=i;
+                show(guide?"guide":"knowledge");
+            }
+        });
+        McaProofService.SessionView session=McaProofService.confirmedSession();
+        renderedAuth=authFor(session);
+        List<McaConfiguration.Unit> units=guide?knowledge.chain(knowledge.goals.get(goalIndex),authFor(session)):knowledge.view(McaConfiguration.TOPICS[topicIndex]);
+        knowledgeSummary=text("",16,ACCENT);
+        note("Local session grants are shown only after gateway-acknowledged arming. Remote checks are historical for up to 90 seconds; a successful check does not prove client discovery or tool execution.");
+        button("Check gateway readiness",this::checkReadiness);
+        if(guide)button("Open authorized session",()->show("session"));
+        else button("Open configuration guide",()->show("guide"));
+        LinkedHashSet<String> routes=new LinkedHashSet<>();
+        for(McaConfiguration.Unit u:units)routes.add(u.route);
+        for(String route:routes)button("Open "+routeLabel(route),()->show(route));
+        for(McaConfiguration.Unit u:units){
+            text(u.label,17,FG);
+            TextView state=text("",14,MUTED);knowledgeStatus.put(u.id,state);
+            note(u.purpose+"\nSource: "+u.authority+" · Control: "+routeLabel(u.route));
+            List<String> requires=new ArrayList<>(u.requires);
+            if("auth".equals(u.id)&&Arrays.asList("key","oauth").contains(authFor(session)))requires.add(authFor(session));
+            if(!requires.isEmpty()){
+                List<String> labels=new ArrayList<>();
+                for(String id:requires)labels.add(knowledge.require(id).label);
+                note("Depends on: "+String.join(" · ",labels));
+            }
+        }
+        updateKnowledge();
+    }
+    private String routeLabel(String route){
+        switch(route){
+            case "home":return "Dashboard";
+            case "gateway":return "Gateway & profile";
+            case "service":return "Connection & service";
+            case "session":return "Authorized session";
+            case "tools":return "Tools & permissions";
+            case "network":return "Network";
+            case "policy":return "Security policy";
+            case "apikey":return "API key settings";
+            case "oauth":return "OAuth & pairing";
+            case "commands":return "Local command approval";
+            case "backup":return "Backup & maintenance";
+            case "diag":return "Diagnostics";
+            case "settings":return "Configuration";
+            default:return "Connection setup";
+        }
+    }
+    private void checkReadiness(){
+        if(busy){toast("Another gateway operation is running");return;}
+        // The same private helper is serialized with the live listener; don't
+        // contend with ongoing cloud work or start/re-arm anything here.
+        if(McaProofService.running||McaProofService.cloudActive||tunnelActive()){
+            toast("Stop active services before refreshing remote readiness checks");return;
+        }
+        observations.clear();updateKnowledge();
+        readinessStep(0);
+    }
+    private void readinessStep(int index){
+        String[] modes={"local","cloud_status","inspect","key_status"};
+        if(index>=modes.length||!active||!("guide".equals(page)||"knowledge".equals(page)))return;
+        if(McaProofService.running||McaProofService.cloudActive||tunnelActive())return;
+        request(modes[index],null,r->{
+            updateKnowledge();
+            if(index==0&&!r.optBoolean("ok"))return;
+            if(index==0&&!config.eligible(this))return;
+            readinessStep(index+1);
+        });
+    }
+    private void updateKnowledge(){
+        if(knowledgeSummary==null)return;
+        McaProofService.SessionView session=McaProofService.confirmedSession();
+        if("guide".equals(page)&&!renderedAuth.equals(authFor(session))){show("guide");return;}
+        List<McaConfiguration.Fact> results=new ArrayList<>();
+        for(Map.Entry<String,TextView> e:knowledgeStatus.entrySet()){
+            McaConfiguration.Fact fact=knowledgeFact(e.getKey(),session);
+            results.add(fact);
+            String label=fact.state==McaConfiguration.State.READY?"Verified / satisfied":fact.state==McaConfiguration.State.ACTION?"Action needed":fact.state==McaConfiguration.State.UNKNOWN?"Not verified":"Information";
+            e.getValue().setText(label+" · "+fact.detail);
+            e.getValue().setTextColor(fact.state==McaConfiguration.State.READY?ACCENT:fact.state==McaConfiguration.State.ACTION?0xffffb58b:MUTED);
+        }
+        if("guide".equals(page)){
+            McaConfiguration.State outcome=McaConfiguration.aggregate(results);
+            knowledgeSummary.setText(outcome==McaConfiguration.State.ACTION?"Requirements need attention":outcome==McaConfiguration.State.UNKNOWN?"Some requirements are unverified":"Listed requirements satisfied; actual tool call still needs verification");
+        }else knowledgeSummary.setText(knowledgeStatus.size()+" linked configuration definitions");
+    }
+    private McaConfiguration.Fact knowledgeFact(String id,McaProofService.SessionView session){
+        boolean armed=session!=null;
+        boolean globalReadOnly=config.bool("readonly");
+        String auth=authFor(session);
+        Observation p=recent("policy"),k=recent("key");
+        if(Arrays.asList(McaSettings.TOOLS).contains(id)&&!"mobile_ping".equals(id)){
+            boolean configured=Arrays.asList(config.allowedTools().split(",")).contains(id);
+            return McaConfiguration.tool(armed,armed&&session.tools.contains(id),configured);
+        }
+        if(Arrays.asList(McaAndroidService.TOOLS).contains(id)){
+            boolean scoped=sessionNative&&McaAndroidService.validScope(this,nativePackage);
+            boolean configured=scoped&&(!McaConfiguration.isNativeWrite(id)||!nativeReadOnly&&!globalReadOnly);
+            return McaConfiguration.tool(armed,armed&&session.tools.contains(id),configured);
+        }
+        switch(id){
+            case "python":return McaConfiguration.gate(new File(getFilesDir(),"usr/bin/python").isFile(),"Python executable present","Install Python in Termux (pkg install python); see service / tunnel setup");
+            case "profile":return observed("profile","Local private profile read, not live gateway proof");
+            case "network":return McaConfiguration.gate(config.eligible(this),config.networkLabel(this)+" eligible under "+config.network(),"Network does not satisfy "+config.network()+" policy");
+            case "gateway":return observed("gateway","Authenticated extended relay v3 check passed");
+            case "policy":
+                if(p==null)return McaConfiguration.unknown("Server policy not recently checked");
+                if(!p.ok)return McaConfiguration.action("Policy check failed · "+p.error);
+                return McaConfiguration.gate(p.policy==1,"Phone proof and armed tools permitted at check","Gateway access disabled");
+            case "catalog":
+                return McaConfiguration.unknown("30 bundled tools; authenticated ChatGPT tools/list must be checked in the client");
+            case "account":return config.account().isEmpty()?McaConfiguration.info("Not saved; needed only for upgrade/recovery"):McaConfiguration.info("Owner account ID saved locally");
+            case "key":
+                if(k==null)return McaConfiguration.unknown("Key status not recently checked");
+                if(!k.ok)return McaConfiguration.action("Key check failed · "+k.error);
+                return McaConfiguration.gate(k.active&&SystemClock.elapsedRealtime()-k.time<k.seconds*1000L,"API key record active at check","Key not active or validity elapsed");
+            case "keyValidity":return McaConfiguration.info("Choose validity when generating or rotating a key");
+            case "oauth":
+                return p!=null&&p.ok?McaConfiguration.unknown("Gateway device/pairing state checked; connected OAuth client and grant not verified here"):McaConfiguration.unknown("Verify gateway and OAuth connection in ChatGPT");
+            case "pair":
+                if(p==null||!p.ok)return McaConfiguration.unknown("Pairing state not recently verified");
+                return McaConfiguration.gate("available".equals(p.state)&&SystemClock.elapsedRealtime()-p.time<p.seconds*1000L,"Available code at check","No valid unused code; renew only for a new connection");
+            case "auth":return McaConfiguration.gate(Arrays.asList("key","oauth").contains(auth),("key".equals(auth)?"API key":"OAuth")+(armed?" in confirmed lease":" selected for next session"),"Choose API key or OAuth in Authorized session");
+            case "client":return McaConfiguration.unknown("Confirm the connected plugin, matching authentication and 30-tool discovery in ChatGPT");
+            case "idle":return McaConfiguration.gate(armed||!McaProofService.running&&!McaProofService.cloudActive&&!tunnelActive(),armed?"Active lease already present":"Other services stopped","Stop other services or wait for session transition");
+            case "notifications":
+                android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
+                android.app.NotificationChannel channel=nm==null?null:nm.getNotificationChannel("mca_phone_proof");
+                return McaConfiguration.gate(nm!=null&&nm.areNotificationsEnabled()&&(channel==null||channel.getImportance()!=android.app.NotificationManager.IMPORTANCE_NONE),"Notifications permitted","Enable Termux MCA notifications / proof channel");
+            case "lease":return McaConfiguration.gate(armed,armed?session.seconds+" sec remaining · "+(session.direct?"direct commands":"manual commands"):"","No confirmed active local lease; arm explicitly");
+            case "extend":return armed?McaConfiguration.info("Extend locally from Dashboard while lease is active"):McaConfiguration.info("No active lease to extend");
+            case "disarm":return McaConfiguration.info("Available on Dashboard; always use it to stop work");
+            case "readonly":return McaConfiguration.info(globalReadOnly?"Read-only enabled (next session)":"Write tools may be selected (next session)");
+            case "tools":return McaConfiguration.info((config.allowedTools().isEmpty()?0:config.allowedTools().split(",").length)+" / 21 selected for next session; mobile_ping is separate");
+            case "direct":
+                return armed?McaConfiguration.gate(session.direct,"Direct mode confirmed in active lease","Current lease uses manual approval; stop and re-arm if required"):
+                    McaConfiguration.action(globalReadOnly?"Disable global read-only and enable both command tools first":"Enable both command tools and explicitly confirm direct mode when arming");
+            case "native":
+                return McaConfiguration.gate(armed?session.nativeScoped:sessionNative,armed?"Android included in lease":"Android selected for next session","Enable Include Android interaction at session setup");
+            case "accessibility":return McaConfiguration.gate(McaAndroidService.connected(),"Service connected","Enable Android accessibility and return");
+            case "scope":return McaConfiguration.gate(armed?session.nativeScoped:sessionNative&&McaAndroidService.validScope(this,nativePackage),armed?"App scope included in active lease":"Valid app scope selected for next session","Choose an eligible app or all supported apps");
+            case "nativeReadOnly":return McaConfiguration.gate(armed?!session.nativeReadOnly:!nativeReadOnly&&!globalReadOnly,"Native changes permitted within scope","Disable native and global read-only for UI actions; re-arm if active");
+            case "screenshot":return McaConfiguration.gate(Build.VERSION.SDK_INT>=34,"Android version supports safe window capture","Android 14+ required");
+            case "approval":return McaConfiguration.info("Each read, screenshot and action still requires appropriate local approval");
+            case "proof":return McaProofService.running?McaConfiguration.info("Listener running · "+McaProofService.status):McaConfiguration.action("Start harmless proof listener, or arm cloud tools for a session");
+            case "mobile_ping":return McaProofService.running&&McaProofService.acknowledgements>0?McaConfiguration.ready(McaProofService.acknowledgements+" challenge(s) acknowledged in current listener"):McaConfiguration.unknown("A new unique challenge must be tested from ChatGPT");
+            case "commands":return armed?McaConfiguration.gate(!session.direct,"Manual mode · local terminal approval required","Current lease is direct; stop and re-arm in manual mode for review"):McaConfiguration.info("Manual is the default; queue review is local");
+            case "tunnel":return McaConfiguration.info(tunnelActive()?"Temporary tunnel active":"Stopped · optional alternative");
+            case "advanced":case "auto":case "reconnect":case "boot":case "background_renew":return McaConfiguration.info(config.bool(id)?"Enabled":"Disabled");
+            case "arm":return McaConfiguration.info(config.number(id)+" minutes for next session");
+            case "pair_poll":case "proof_poll":case "retry":case "timeout":return McaConfiguration.info(config.number(id)+" seconds");
+            case "pair_seconds":case "access_seconds":case "refresh_seconds":case "code_seconds":
+                // Values are managed on the original policy screen rather than copied here.
+                return McaConfiguration.info("Load current values from Security policy");
+            default:return McaConfiguration.info("Open the authoritative control when needed");
+        }
     }
     private Spinner serverOption(String name,int[] values,int selected,int divisor,String units){
         Integer[] boxed=new Integer[values.length];String[] labels=new String[values.length];int pos=0;
@@ -435,7 +656,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.9.4\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA "+McaConfiguration.VERSION+"\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
@@ -494,11 +715,12 @@ public final class McaDashboardActivity extends Activity {
     private void request(String mode,JSONObject extra,Consumer<JSONObject> done){
         if(busy){toast("Another gateway operation is running");return;}
         busy=true;if(operation!=null)operation.setText("Working · "+mode+"…");int g=generation;
+        if(Arrays.asList("recover","import","settings","revoke","key_rotate","key_revoke","rotate_secret").contains(mode))observations.clear();
         final JSONObject input=extra==null?new JSONObject():extra;try{input.put("mode",mode);}catch(Exception ignored){}
         QUEUE.execute(()->{JSONObject answer;try{answer=McaGatewayClient.execute(this,input);}catch(Exception e){answer=McaGatewayClient.error("LOCAL_HELPER_FAILED");}
             input.remove("profile");input.remove("token");final JSONObject result=answer;
             McaLogs.add(this,"Gateway "+mode+" · "+(result.optBoolean("ok")?"OK":McaLogs.safe(result.optString("error"))));
-            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;if(operation!=null)operation.setText(result.optBoolean("ok")?"Verified":"Not verified · "+McaLogs.safe(result.optString("error")));if(g==generation&&(!mode.startsWith("key_")||active))done.accept(result);else result.remove("api_key");});
+            ui.post(()->{busy=false;if(isFinishing()||isDestroyed())return;if(g==generation)observe(mode,result);if(operation!=null)operation.setText(result.optBoolean("ok")?"Verified":"Not verified · "+McaLogs.safe(result.optString("error")));if(g==generation&&(!mode.startsWith("key_")||active))done.accept(result);else result.remove("api_key");});
         });
     }
     private void onKeyResult(JSONObject result){
@@ -602,6 +824,6 @@ public final class McaDashboardActivity extends Activity {
         }catch(Exception e){toast("File operation not verified");}
     }
     @Override protected void onResume(){super.onResume();active=true;nextCommandRefresh=0;ui.post(tick);if("apikey".equals(page)&&!busy){keyState=null;show("apikey");request("key_status",null,this::onKeyResult);}}
-    @Override protected void onPause(){active=false;ui.removeCallbacks(tick);if(privateDialog!=null)privateDialog.dismiss();super.onPause();}
+    @Override protected void onPause(){active=false;observations.clear();ui.removeCallbacks(tick);if(privateDialog!=null)privateDialog.dismiss();super.onPause();}
     @Override public void onBackPressed(){if(!"home".equals(page))show(parentPage(page));else super.onBackPressed();}
 }
