@@ -39,10 +39,12 @@ public final class McaTestCredentialsActivity extends Activity {
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         body.setSaveEnabled(false);
         int p=(int)(20*getResources().getDisplayMetrics().density);
-        body.setPadding(p,p,p,p);scroll.addView(body);setContentView(scroll);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff121820);root.setSaveEnabled(false);
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);header.setBackgroundColor(0xff213243);header.setPadding(p,4,p,4);
+        status=add(header,"Protected · no credentials displayed",16);
+        root.addView(header);body.setPadding(p,p,p,p);scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         add(body,"One-time connection test",24);
         add(body,"Only the OAuth client secret and one-time pairing code may be revealed. A screenshot can be copied by other people or apps. Keep it private; rotate both after the test. This does not enable any device tools.",15);
-        status=add(body,"Protected · no credentials displayed",16);
         details=add(body,"",14);
         details.setTextIsSelectable(false);
         reveal=new Button(this);reveal.setAllCaps(false);reveal.setText("Reveal for up to 60 seconds");
