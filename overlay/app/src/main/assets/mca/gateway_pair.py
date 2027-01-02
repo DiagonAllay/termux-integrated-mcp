@@ -224,7 +224,10 @@ def cloud_start(client,cfg,action):
     session,seconds,tools=action.get("session"),action.get("seconds"),action.get("tools")
     mode=action.get("auth")
     if mode not in ("key","oauth"):raise Failure("INVALID_CLOUD_AUTH")
-    engine.local_arm(session,seconds,tools)
+    command_mode=action.get("command_mode","manual")
+    if command_mode not in ("manual","direct") or (command_mode=="direct" and action.get("direct_confirm")!="LOCAL_DIRECT_ARM"):
+        raise Failure("DIRECT_COMMAND_CONFIRMATION_REQUIRED")
+    engine.local_arm(session,seconds,tools,command_mode)
     try:
         result=tool_management(client,cfg,"arm",{"session":session,"seconds":seconds,"tools":tools,"mode":mode})
         if result!={"ok":True,"session":session,"seconds":seconds}:raise Failure("CLOUD_ARM_UNVERIFIED")
