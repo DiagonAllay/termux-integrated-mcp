@@ -57,8 +57,8 @@ public final class McaProofService extends Service {
             cloudAuth=i.getStringExtra("auth");
             androidPackage=i.getStringExtra("native_package");if(androidPackage==null)androidPackage="";
             androidReadOnly=i.getBooleanExtra("native_readonly",true)||settings.bool("readonly");
-            if(!androidPackage.isEmpty()&&(!McaAndroidService.connected()||!McaAndroidService.validPackage(this,androidPackage))){
-                publish("Enable accessibility and select a supported app first");stopSelf();return START_NOT_STICKY;
+            if(!androidPackage.isEmpty()&&(!McaAndroidService.connected()||!McaAndroidService.validScope(this,androidPackage))){
+                publish("Enable accessibility and choose an app scope first");stopSelf();return START_NOT_STICKY;
             }
             String tunnel=new JSONObjectSafe(McaService.state).status;
             if(!Arrays.asList("stopped","error","dependency_missing","setup_failed","failed").contains(tunnel)||!Arrays.asList("key","oauth").contains(cloudAuth)){
