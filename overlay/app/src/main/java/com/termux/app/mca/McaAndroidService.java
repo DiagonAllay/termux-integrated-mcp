@@ -44,6 +44,12 @@ public final class McaAndroidService extends AccessibilityService {
     private long snapshotUntil=0;
     private static final int MAX_NODES=180;
     static boolean connected(){return instance!=null;}
+    // UI thread, read-only hint. Actual execution still validates session, scope,
+    // snapshot token, screen fingerprint, foreground window, deadline and approval.
+    static boolean freshSnapshotAvailable(){
+        McaAndroidService s=instance;
+        return s!=null&&McaProofService.confirmedSession()!=null&&!armedSession.isEmpty()&&!s.snapshot.isEmpty()&&SystemClock.elapsedRealtime()<s.snapshotUntil;
+    }
     static void arm(String session,String pkg,boolean ro){
         armedSession=session;packageScope=pkg;readOnly=ro;
         McaAndroidService a=instance;if(a!=null)a.ui.post(a::clearSnapshot);
