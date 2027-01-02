@@ -208,6 +208,19 @@ assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
 assert.equal((await req(keyPath,"POST",rpc("tools/list"))).status,401);
 assert.equal((await req(routeTools+"arm","POST",toolSpec,key)).status,200);
 assert.equal((await req(routeTools+"arm","POST",{...toolSpec,session:"a2".repeat(32)},key)).status,409);
+// V4.9.5 manually confirmed extension: device-only, same session, same grants.
+const extension={session,seconds:300},oldLease=db.prepare("SELECT * FROM mca_tool_session WHERE slot=1").get();
+for(const cred of [undefined,replacement,access])assert.equal((await req(routeTools+"extend","POST",extension,cred)).status,401);
+for(const bad of [{...extension,seconds:301},{...extension,seconds:0},{...extension,tools:["shell"]}])
+  assert.equal((await req(routeTools+"extend","POST",bad,key)).status,400);
+assert.equal((await req(routeTools+"extend","POST",{...extension,session:"f".repeat(64)},key)).status,409);
+for(let i=0;i<3;i++){
+  assert.deepEqual(await(await req(routeTools+"extend","POST",extension,key)).json(),{ok:true,session,seconds:300});
+  const lease=db.prepare("SELECT * FROM mca_tool_session WHERE slot=1").get();
+  assert.ok(lease.expires>=t()+299&&lease.expires<=t()+300);
+  assert.deepEqual({...lease,expires:oldLease.expires},{...oldLease});
+}
+
 assert.deepEqual((await keyList(replacement)).result.tools,beforeArm);
 assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools,beforeArm);
 assert.equal((await (await call("termux_capabilities",{},access,"/mcp")).json()).result.isError,true);
@@ -235,11 +248,13 @@ await new Promise(r=>setTimeout(r,20));
 let rk=await keyStatus();
 assert.equal((await req(kroute+"revoke","POST",{revision:rk.revision,confirm:"REVOKE"},key)).status,200);
 assert.equal((await req(routeTools+"poll","POST",{session},key)).status,409);
+assert.equal((await req(routeTools+"extend","POST",extension,key)).status,409);
 assert.equal((await(await pendingRevoke).json()).result.isError,true);
 assert.equal((await req(routeTools+"stop","POST",{session},key)).status,200);
 assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
 const oauthArm={...toolSpec,mode:"oauth",tools:["termux_capabilities"],session:"a3".repeat(32)};
 assert.equal((await req(routeTools+"arm","POST",oauthArm,key)).status,200);
+assert.equal((await req(routeTools+"extend","POST",{session:oauthArm.session,seconds:300},key)).status,200);
 const oauthWork=call("termux_capabilities",{},access,"/mcp");
 let oj;
 for(let i=0;i<30;i++){oj=(await(await req(routeTools+"poll","POST",{session:oauthArm.session},key)).json()).job;if(oj)break;await new Promise(r=>setTimeout(r,10))}
@@ -247,7 +262,9 @@ assert.ok(oj?.claim);assert.equal((await req(routeTools+"result","POST",{session
 assert.deepEqual((await(await oauthWork).json()).result,out);
 db.prepare("UPDATE mca_tool_session SET expires=? WHERE slot=1").run(t()-1);
 assert.equal((await req(routeTools+"poll","POST",{session:oauthArm.session},key)).status,409);
+assert.equal((await req(routeTools+"extend","POST",{session:oauthArm.session,seconds:300},key)).status,409);
 assert.deepEqual((await (await req("/mcp","POST",rpc("tools/list"),access)).json()).result.tools.map(x=>x.name),catalogNames);
+console.log("V4.9.5 extension passed: device-only, bounded, unchanged scope, both modes, no renewal after revocation or expiry.");
 console.log("V4.8 tool relay passed: lease, auth-mode isolation, input schema, disabled tools, one active job, claim/replay, revocation, OAuth path, expiry, no retained completed job.");
 
 // V4.9 typed screenshot result and scope; fake MIME fixture tests transport, not camera.
@@ -276,6 +293,7 @@ assert.equal((await req(routeTools+"result","POST",{...nativeAck,id:nj.id,claim:
 assert.equal((await req(routeTools+"result","POST",{...nativeAck,id:nj.id,claim:nj.claim,result:out},key)).status,200);
 assert.deepEqual((await(await read).json()).result,out);
 assert.equal((await req(routeTools+"stop","POST",{session:nativeSession},key)).status,200);
+assert.equal((await req(routeTools+"extend","POST",{session:nativeSession,seconds:300},key)).status,409);
 assert.equal((await(await call("android_screenshot",{})).json()).result.isError,true);
 assert.deepEqual((await keyList(replacement)).result.tools,beforeArm);
 assert.equal(db.prepare("SELECT count(*) n FROM mca_tool_job").get().n,0);
