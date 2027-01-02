@@ -239,8 +239,13 @@ def save_record(record):
     finally:Path(tmp).unlink(missing_ok=True)
 
 def expire_record(record):
-    if record["state"]=="pending" and (time.time()>record["expires"] or not lease_matches(record["lease"])):
-        record["state"]="expired";save_record(record)
+    if record["state"] in ("pending","direct_queued") and (time.time()>record["expires"] or not lease_matches(record["lease"])):
+        record["state"]="expired";record.pop("direct_claim",None);save_record(record)
+    elif record["state"]=="running" and record.get("approval_mode")=="direct" and (
+            time.time()>record.get("run_deadline",0) or not lease_matches(record["lease"])):
+        record["state"]="interrupted"
+        record["result"]={"completed":False,"error":"Direct command completion not confirmed; inspect before retrying."}
+        save_record(record)
     return record
 
 def records():
@@ -256,17 +261,20 @@ def validate_argv(argv):
         raise ToolError("Provide 1–24 printable argv elements (max 512 characters each).")
     if not argv[0] or len(json.dumps(argv))>8192:raise ToolError("Command too long or empty.")
 
+def reserve_command_capacity(items):
+    # Preserve all queued/running work; prune only inactive records.
+    live=("pending","direct_queued","running")
+    inactive=sorted((r for r in items if r["state"] not in live),key=lambda r:r["created"])
+    while len(items)>=MAX_RECORDS and inactive:
+        old=inactive.pop(0);request_path(old["id"]).unlink();items.remove(old)
+    if len(items)>=MAX_RECORDS or sum(r["state"] in live for r in items)>=MAX_PENDING:
+        raise ToolError("Command queue full.")
+
 def request_command(argv,reason,seconds):
     validate_argv(argv)
     if not reason.strip():raise ToolError("Provide the purpose for local review.")
     with queue_lock():
-        items=records()
-        # Retain recent completed/expired records, bound disk use; no deleting live work.
-        inactive=sorted((r for r in items if r["state"] not in ("pending","running")),key=lambda r:r["created"])
-        while len(items)>=MAX_RECORDS and inactive:
-            old=inactive.pop(0);request_path(old["id"]).unlink();items.remove(old)
-        if len(items)>=MAX_RECORDS or sum(r["state"] in ("pending","running") for r in items)>=MAX_PENDING:
-            raise ToolError("Command queue full.")
+        reserve_command_capacity(records())
         request={"id":secrets.token_hex(16),"state":"pending","argv":argv,"reason":reason,"seconds":seconds,
                  "created":time.time(),"expires":time.time()+300,"lease":lease_id()}
         save_record(request)
@@ -335,7 +343,7 @@ EXTRA=[
     tool("termux_toast","Show a short toast if Termux:API permits it.",{"text":string(160)},("text",),False),
     tool("termux_notify","Show a notification if Android grants permission.",{"text":string(160)},("text",),False),
     tool("termux_vibrate","Request brief vibration, if available.",{"milliseconds":integer(50,1000)},("milliseconds",),False),
-    tool("termux_request_command","Queue an exact argv request for the owner to approve interactively on the device. Never runs remotely without local review.",{"argv":{"type":"array","minItems":1,"maxItems":24,"items":string(512)},"reason":string(500),"timeout_seconds":integer(1,60)},("argv","reason","timeout_seconds"),False),
+    tool("termux_request_command","Submit an exact argv command. Default: manual local approval. Only an explicitly owner-armed cloud direct-command session can execute without per-command approval; retrieve the result by request ID.",{"argv":{"type":"array","minItems":1,"maxItems":24,"items":string(512)},"reason":string(500),"timeout_seconds":integer(1,60)},("argv","reason","timeout_seconds"),False),
     tool("termux_command_result","Read result for a known request within the same active lease.",{"request_id":string(32)},("request_id",)),
 ]
 TOOLS=core.TOOLS+EXTRA
