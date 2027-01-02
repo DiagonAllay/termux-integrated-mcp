@@ -125,7 +125,14 @@ class Dashboard(unittest.TestCase):
         pairing=(java/"McaPairingActivity.java").read_text()
         for source in (dashboard,pairing):
             self.assertNotIn("        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);",source)
-        self.assertEqual(dashboard.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),2)
+        self.assertEqual(dashboard.count("d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE)"),3)
+        recovery=dashboard.split("private void recoverGateway",1)[1].split("private void importProfile",1)[0]
+        self.assertLess(recovery.index("FLAG_SECURE"),recovery.index("d.show()"))
+        self.assertIn("TYPE_TEXT_VARIATION_PASSWORD",recovery)
+        self.assertIn("setSaveEnabled(false)",recovery)
+        self.assertIn('put("confirm","RECOVER")',recovery)
+        self.assertIn('request("recover",input',recovery)
+        self.assertIn('e.setText("")',recovery)
         key_dialog=dashboard.split("private void showAPIKey",1)[1].split("private void rotateSecret",1)[0]
         self.assertLess(key_dialog.index("FLAG_SECURE"),key_dialog.index("secret.setText(value)"))
         self.assertIn('result.remove("api_key")',dashboard)
