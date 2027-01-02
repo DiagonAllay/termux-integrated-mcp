@@ -98,11 +98,13 @@ public final class McaDashboardActivity extends Activity {
         }
         String tools=config.allowedTools();
         if(!nativeMode&&(tools.isEmpty()||"mobile_ping".equals(tools))){toast("Enable at least one extended tool first");return;}
-        if(nativeMode&&(!McaAndroidService.connected()||!McaAndroidService.validPackage(this,nativePackage))){toast("Enable Android accessibility and choose an app first");return;}
-        String nativeSummary=nativeMode?"\n\nNative app: "+nativePackage+"\nRead-only: "+(nativeReadOnly||config.bool("readonly"))+"\nAll screen reads, screenshots and UI actions need your approval on the phone. Secure screens are unavailable.":"";
+        final String chosenScope=nativeMode?nativePackage:"";
+        final boolean chosenReadOnly=nativeReadOnly||config.bool("readonly");
+        if(nativeMode&&(!McaAndroidService.connected()||!McaAndroidService.validScope(this,chosenScope))){toast("Enable Android accessibility and choose an app scope first");return;}
+        String nativeSummary=nativeMode?"\n\nNative scope: "+McaAndroidService.scopeLabel(chosenScope)+"\nRead-only: "+chosenReadOnly+"\nAll screen reads, screenshots and UI actions need your approval on the phone. Secure screens are unavailable.":"";
         new AlertDialog.Builder(this).setTitle("Arm cloud tools for "+config.number("arm")+" minutes?")
             .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. Commands require separate local keyboard approval and run with Termux permissions.\n\n"+tools.replace(",",", ")+nativeSummary)
-            .setPositiveButton("Arm locally",(d,w)->{if(nativeMode)McaProofService.startCloud(this,auth,nativePackage,nativeReadOnly);else McaProofService.startCloud(this,auth);updateLive();})
+            .setPositiveButton("Arm locally",(d,w)->{if(nativeMode)McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly);else McaProofService.startCloud(this,auth);updateLive();})
             .setNegativeButton("Cancel",null).show();
     }
     private String parentPage(String target){
@@ -134,7 +136,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ "+("connect".equals(parentPage(target))?"Connection":"settings".equals(parentPage(target))?"Settings":"Dashboard"),()->show(parentPage(target)));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9.2");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9.3");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 row("Start an authorized session","Select API key or OAuth, access scope and duration","session");
                 Button stop=button("Stop & disarm all sessions",this::stopAll);
@@ -223,15 +225,26 @@ public final class McaDashboardActivity extends Activity {
                 include.setChecked(sessionNative);include.setEnabled(canConfigure);body.addView(include);
                 include.setOnCheckedChangeListener((v,b)->{if(canConfigure){sessionNative=b;show("session");}});
                 if(sessionNative){
-                    note("Optional. Select one user-installed app. Every screen read, screenshot and action needs local approval. Secure screens and system apps are unavailable.");
+                    note("Choose one app or all supported user-installed apps. Every screen read, screenshot and action needs local approval. Secure screens and system apps are unavailable.");
                     text("Accessibility",13,MUTED);accessibilityState=text(McaAndroidService.connected()?"Connected":"Not enabled",16,FG);
                     button("Open Android accessibility settings",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-                    field("Selected app",nativePackage.isEmpty()?"None":nativePackage);
-                    Button choose=button("Choose a supported app",this::chooseNativeApp);choose.setEnabled(canConfigure);
+                    Switch allApps=new Switch(this);allApps.setTextColor(FG);allApps.setText("All supported apps");
+                    allApps.setChecked(McaAppScope.all(nativePackage));allApps.setEnabled(canConfigure);body.addView(allApps);
+                    allApps.setOnCheckedChangeListener((v,b)->{
+                        if(!canConfigure||McaProofService.running||McaProofService.cloudActive||tunnelActive())return;
+                        nativePackage=b?McaAppScope.ALL_APPS:"";show("session");
+                    });
+                    if(McaAppScope.all(nativePackage)){
+                        field("App scope","Any eligible foreground user-installed app");
+                        note("Switch apps on your phone during the session. Each app requires a new screen read and local approval. No protected or system windows.");
+                    }else{
+                        field("Selected app",nativePackage.isEmpty()?"None":nativePackage);
+                        Button choose=button("Choose a supported app",this::chooseNativeApp);choose.setEnabled(canConfigure);
+                        button("Open selected app locally",this::openNativeApp);
+                    }
                     Switch ro=new Switch(this);ro.setTextColor(FG);ro.setText("Native read-only");
                     ro.setChecked(nativeReadOnly||config.bool("readonly"));ro.setEnabled(canConfigure&&!config.bool("readonly"));body.addView(ro);
                     ro.setOnCheckedChangeListener((v,b)->nativeReadOnly=b);
-                    button("Open selected app locally",this::openNativeApp);
                     note("Android 14+ is required for safe window screenshots.");
                 }
                 Button arm=button("Arm selected session",()->{
@@ -380,7 +393,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.9.2\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.9.3\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
