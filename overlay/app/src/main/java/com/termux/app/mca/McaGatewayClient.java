@@ -19,7 +19,7 @@ final class McaGatewayClient {
         File python=new File(prefix,"bin/python");
         if(!python.isFile())return error("PYTHON_REQUIRED");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
-        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs","cloud_tools.py","android_tools.json","mca.py","mca_full.py"}){
+        for(String name:new String[]{"gateway_pair.py","gateway_pair_worker.mjs","gateway_recovery_worker.mjs","cloud_tools.py","android_tools.json","mca.py","mca_full.py"}){
             File dest=new File(dir,name);ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             try(InputStream in=c.getAssets().open("mca/"+name)){
                 byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)bytes.write(b,0,n);
@@ -42,7 +42,9 @@ final class McaGatewayClient {
         try{
             try(OutputStream out=proc.getOutputStream()){out.write((input.toString()+"\n").getBytes(StandardCharsets.UTF_8));}
             finally{input.remove("token");input.remove("profile");input.remove("account");}
-            if(!proc.waitFor(("install".equals(input.optString("mode"))||"rotate_secret".equals(input.optString("mode")))?240:100,TimeUnit.SECONDS)){proc.destroyForcibly();throw new IOException();}
+            String mode=input.optString("mode");
+            long waitSeconds="recover".equals(mode)?360:("install".equals(mode)||"rotate_secret".equals(mode))?240:100;
+            if(!proc.waitFor(waitSeconds,TimeUnit.SECONDS)){proc.destroyForcibly();throw new IOException();}
             byte[] b=new byte[4096];int n;ByteArrayOutputStream bytes=new ByteArrayOutputStream();
             try(InputStream in=proc.getInputStream()){while((n=in.read(b))!=-1){if(bytes.size()+n>16384)throw new IOException();bytes.write(b,0,n);}}
             if(proc.exitValue()!=0)throw new IOException();
