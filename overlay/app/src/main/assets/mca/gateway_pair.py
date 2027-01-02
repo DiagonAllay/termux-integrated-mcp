@@ -206,8 +206,8 @@ def tool_management(client,cfg,op="status",payload=None):
     if http==404:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
     if http!=200 or not isinstance(data,dict):raise Failure("CLOUD_TOOLS_HTTP_"+str(http))
     if op=="status":
-        if data.get("version")==1 and data.get("marker")==MARKER:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
-        if set(data)!={"version","marker","active","mode","seconds"} or data["version"]!=2 or data["marker"]!=MARKER or type(data["active"]) is not bool or data["mode"] not in ("","key","oauth") or type(data["seconds"]) is not int or not 0<=data["seconds"]<=300:
+        if data.get("version") in (1,2) and data.get("marker")==MARKER:raise Failure("CLOUD_TOOLS_UPGRADE_REQUIRED")
+        if set(data)!={"version","marker","active","mode","seconds"} or data["version"]!=3 or data["marker"]!=MARKER or type(data["active"]) is not bool or data["mode"] not in ("","key","oauth") or type(data["seconds"]) is not int or not 0<=data["seconds"]<=300:
             raise Failure("INVALID_CLOUD_STATUS")
     return data
 
@@ -284,7 +284,13 @@ def rotate_api_key(client,cfg,revision,days):
     if http!=200 or not isinstance(body,dict) or body.get("id")!=1 or not isinstance(body.get("result"),dict) or not isinstance(body["result"].get("tools"),list):
         raise Failure("KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN")
     tools=body["result"]["tools"]
-    if body.get("jsonrpc")!="2.0" or any(not isinstance(x,dict) for x in tools) or [x.get("name") for x in tools] not in ([],["mobile_ping"]):
+    if body.get("jsonrpc")!="2.0" or any(not isinstance(x,dict) or not isinstance(x.get("name"),str) for x in tools):
+        raise Failure("KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN")
+    names=[x["name"] for x in tools]
+    expected={"mobile_ping",*cloud_engine().NAMES}
+    # The disabled policy and legacy proof-only gateways remain supported.
+    # For the extended catalog, reject missing, duplicate or unexpected names.
+    if names not in ([],["mobile_ping"]) and (len(names)!=len(expected) or set(names)!=expected):
         raise Failure("KEY_VERIFICATION_UNCONFIRMED_ROTATE_AGAIN")
     return {**state,"api_key":key}
 
