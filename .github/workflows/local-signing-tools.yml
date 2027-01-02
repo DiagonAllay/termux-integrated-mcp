@@ -1,0 +1,37 @@
+name: Retrieve Android signing tools for private local signing
+on:
+  push:
+    branches: [mca-v493-signing-tools]
+    paths: ['.github/workflows/local-signing-tools.yml']
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Prepare standard Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT="$SDK/build-tools/34.0.0"
+          if [[ ! -f "$BT/lib/apksigner.jar" ]]; then
+            MANAGER="$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort | tail -n 1)"
+            test -x "$MANAGER"
+            "$MANAGER" --sdk_root="$SDK" 'build-tools;34.0.0'
+          fi
+          mkdir -p signing-tools/lib
+          cp "$BT/lib/apksigner.jar" signing-tools/lib/
+          cp "$BT/aapt" "$BT/zipalign" signing-tools/
+          if [[ -d "$BT/lib64" ]]; then cp -a "$BT/lib64" signing-tools/; fi
+          (cd signing-tools; sha256sum lib/apksigner.jar aapt zipalign > SHA256SUMS)
+          java -jar signing-tools/lib/apksigner.jar version
+      - name: Store short-lived tools only (no APK or keys)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-signing-tools-34-0-0
+          path: signing-tools/
+          if-no-files-found: error
+          retention-days: 1
