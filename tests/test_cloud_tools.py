@@ -192,6 +192,122 @@ class TestCloudTools(unittest.TestCase):
         with patch.object(c.os,"fsync",side_effect=removed_during_write),self.assertRaises(c.core.ToolError):
             c.local_extend(self.session,time.time()+200,time.monotonic()+200)
         self.assertFalse(c.core.LEASE.exists())
+    def direct_job(self,args,job_id=None):
+        job=self.job("termux_request_command",args)
+        job["id"]=job_id or __import__("secrets").token_hex(32)
+        return job
+    def direct_receipt(self,job):
+        return json.loads(c.dispatch(job,self.session)["content"][0]["text"])
+    def wait_result(self,req,timeout=8):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            out=self.dispatch("termux_command_result",{"request_id":req})
+            if out.get("data",{}).get("state") in ("finished","expired","interrupted"):
+                return out["data"]
+            time.sleep(.03)
+        self.fail("Direct command did not reach a terminal state.")
+    def test_direct_requires_local_confirmation_and_both_tools(self):
+        with self.assertRaises(c.core.ToolError):c.local_arm(self.session,60,["termux_request_command"],"direct")
+        class Client:
+            def request(self,*a):raise AssertionError("Unconfirmed arm contacted gateway")
+        for mode in ("direct","invalid"):
+            with self.assertRaisesRegex(g.Failure,"DIRECT_COMMAND_CONFIRMATION_REQUIRED"):
+                g.cloud_start(Client(),self.cfg,dict(session=self.session,seconds=60,tools=sorted(c.COMMAND_TOOLS),auth="key",command_mode=mode))
+        self.assertFalse(c.core.LEASE.exists())
+        self.arm(sorted(c.COMMAND_TOOLS))
+        args={"argv":["echo","not executed"],"reason":"review","timeout_seconds":3,"direct":True}
+        with self.assertRaises(c.core.ToolError):self.direct_receipt(self.direct_job(args))
+        with self.assertRaises(c.core.ToolError):c.direct_submit(self.direct_job({k:v for k,v in args.items() if k!="direct"}),self.session)
+    def test_direct_accepts_both_auth_modes_and_uses_existing_worker_contract(self):
+        for auth in ("key","oauth"):
+            class Client:
+                def request(self,method,url,token,data):
+                    assert url.endswith("/arm")
+                    assert set(data)=={"session","seconds","tools","mode"}
+                    assert data["mode"]==auth
+                    return 200,{"ok":True,"session":data["session"],"seconds":data["seconds"]}
+            out=g.cloud_start(Client(),self.cfg,dict(session=self.session,seconds=60,tools=sorted(c.COMMAND_TOOLS),auth=auth,command_mode="direct",direct_confirm="LOCAL_DIRECT_ARM"))
+            self.assertTrue(out["ok"]);self.assertEqual(c.load_lease()["command_mode"],"direct")
+            c.local_stop(self.session)
+    def test_direct_real_process_and_same_job_replay(self):
+        c.local_arm(self.session,60,sorted(c.COMMAND_TOOLS),"direct")
+        name="direct-proof.txt";marker=c.full.PROJECTS/name;marker.unlink(missing_ok=True)
+        args={"argv":[sys.executable,"-c","from pathlib import Path; p=Path('direct-proof.txt'); p.open('a').write('x'); print('direct-proof')"],"reason":"harmless direct fixture","timeout_seconds":5}
+        job=self.direct_job(args)
+        first=self.direct_receipt(job)
+        self.assertTrue(first["ok"]);self.assertEqual(first["data"]["approval_mode"],"direct")
+        ident=first["data"]["request_id"]
+        duplicate=self.direct_receipt(job)
+        self.assertEqual(duplicate["data"]["request_id"],ident)
+        result=self.wait_result(ident)
+        self.assertEqual(result["state"],"finished");self.assertTrue(result["result"]["completed"])
+        self.assertEqual(result["result"]["stdout"],"direct-proof\n")
+        self.assertEqual(marker.read_text(),"x")
+        self.assertEqual(self.direct_receipt(job)["data"]["request_id"],ident)
+        self.assertEqual(marker.read_text(),"x")
+        summary=self.local_summary()
+        self.assertEqual(summary["command_mode"],"direct");self.assertIn({"id":ident,"state":"finished"},summary["recent"])
+        self.assertNotIn("harmless direct fixture",json.dumps(summary))
+        self.assertNotIn("direct_claim",json.dumps(summary))
+        self.assertNotIn("direct_claim",json.dumps(self.dispatch("termux_command_result",{"request_id":ident})))
+        c.local_stop(self.session);self.arm(sorted(c.COMMAND_TOOLS))
+        self.assertEqual(c.load_lease()["command_mode"],"manual")
+        self.assertFalse(self.dispatch("termux_command_result",{"request_id":ident})["ok"])
+        self.assertEqual(self.direct_receipt(self.direct_job({"argv":["echo","manual"],"reason":"manual","timeout_seconds":3}))["data"]["state"],"pending")
+    def test_direct_claim_one_shot_wrong_claim_and_expiry(self):
+        c.local_arm(self.session,60,sorted(c.COMMAND_TOOLS),"direct")
+        args={"argv":[sys.executable,"-c","print('one-shot')"],"reason":"test","timeout_seconds":3}
+        with patch.object(c.subprocess,"Popen") as launch:
+            receipt=self.direct_receipt(self.direct_job(args))["data"]
+            ident=receipt["request_id"];claim=launch.call_args.args[0][-1]
+            self.assertEqual(receipt["state"],"direct_queued")
+            with self.assertRaises(c.core.ToolError):c.run_direct(ident,"0"*64)
+            self.assertEqual(c.full.load_record(ident)["state"],"direct_queued")
+            with self.assertRaises(c.core.ToolError):c.full.local_reject(ident)
+        c.run_direct(ident,claim)
+        self.assertTrue(self.wait_result(ident)["result"]["completed"])
+        with self.assertRaises(c.core.ToolError):c.run_direct(ident,claim)
+        with patch.object(c.subprocess,"Popen") as launch:
+            ident=self.direct_receipt(self.direct_job(args))["data"]["request_id"]
+            claim=launch.call_args.args[0][-1]
+        with c.full.queue_lock():
+            rec=c.full.load_record(ident);rec["expires"]=time.time()-1;c.full.save_record(rec)
+        with self.assertRaises(c.core.ToolError):c.run_direct(ident,claim)
+        self.assertEqual(self.wait_result(ident)["state"],"expired")
+    def test_direct_one_running_and_stop(self):
+        c.local_arm(self.session,60,sorted(c.COMMAND_TOOLS),"direct")
+        args={"argv":[sys.executable,"-c","import time; time.sleep(20)"],"reason":"bounded stop test","timeout_seconds":25}
+        ident=self.direct_receipt(self.direct_job(args))["data"]["request_id"]
+        end=time.monotonic()+3
+        while c.full.load_record(ident)["state"]!="running" and time.monotonic()<end:time.sleep(.03)
+        self.assertEqual(c.full.load_record(ident)["state"],"running")
+        self.assertFalse(self.direct_receipt(self.direct_job(args))["ok"])
+        c.local_stop(self.session)
+        end=time.monotonic()+4
+        while c.full.load_record(ident)["state"]=="running" and time.monotonic()<end:time.sleep(.03)
+        rec=c.full.load_record(ident)
+        self.assertEqual(rec["state"],"finished")
+        self.assertFalse(rec["result"]["completed"]);self.assertEqual(rec["result"]["stopped_reason"],"lease ended")
+    def test_direct_timeout_output_and_status(self):
+        c.local_arm(self.session,60,sorted(c.COMMAND_TOOLS|{"mobile_status","termux_capabilities"}),"direct")
+        for name in ("mobile_status","termux_capabilities"):
+            out=self.dispatch(name,{})
+            self.assertEqual(out["data"]["command_mode"],"direct")
+        args={"argv":[sys.executable,"-c","import time; time.sleep(5)"],"reason":"timeout test","timeout_seconds":1}
+        req=self.direct_receipt(self.direct_job(args))["data"]["request_id"]
+        out=self.wait_result(req)["result"]
+        self.assertFalse(out["completed"]);self.assertEqual(out["stopped_reason"],"time limit")
+        args={"argv":[sys.executable,"-c","print('x'*100000)"],"reason":"bounded output test","timeout_seconds":3}
+        req=self.direct_receipt(self.direct_job(args))["data"]["request_id"]
+        out=self.wait_result(req)["result"]
+        self.assertFalse(out["completed"]);self.assertEqual(out["stopped_reason"],"output limit")
+        self.assertLessEqual(len(out["stdout"].encode()),c.full.MAX_OUTPUT)
+    def test_direct_mode_unchanged_on_extension(self):
+        c.local_arm(self.session,60,sorted(c.COMMAND_TOOLS),"direct")
+        before=c.full.lease_id()
+        remaining=c.local_extend(self.session,time.time()+250,time.monotonic()+250)
+        self.assertGreater(remaining,240)
+        self.assertEqual(c.full.lease_id(),before);self.assertEqual(c.load_lease()["command_mode"],"direct")
     def test_stale_invalid_job(self):
         self.arm()
         with self.assertRaises(c.core.ToolError):c.dispatch(dict(self.job("termux_capabilities",{}),expires=int(time.time())-1),self.session)
