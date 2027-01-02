@@ -227,6 +227,49 @@ class Dashboard(unittest.TestCase):
         self.assertIn('takeScreenshotOfWindow',service)
         self.assertIn('if(!read&&readOnly)',service)
         self.assertIn('session.equals(armedSession)',service)
+    def test_unified_configuration_reuses_authoritative_keys_and_tools(self):
+        import re
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        model=(root/"McaConfiguration.java").read_text()
+        ui=(root/"McaDashboardActivity.java").read_text()
+        prefs=(root/"McaSettings.java").read_text()
+        java_test=(Path(__file__).resolve().parent/"McaConfigurationTest.java").read_text()
+        units=set(re.findall(r'add\("([A-Za-z_]+)"',model))
+        for k in re.findall(r'"([a-z_]+)"',re.search(r'BOOL=\{(.*?)\};',prefs).group(1)):
+            self.assertIn(k,units)
+        for k in re.findall(r'INTS.put\("([a-z_]+)"',prefs):
+            self.assertIn(k,units)
+        for decl,source,fixture in (("TOOLS",prefs,"MOBILE"),("TOOLS",(root/"McaAndroidService.java").read_text(),"ANDROID")):
+            self.assertEqual(re.search(decl+r'=\{(.*?)\};',source).group(1),re.search(fixture+r'=\{(.*?)\};',java_test).group(1))
+        self.assertIn("new McaConfiguration(McaSettings.TOOLS,McaSettings.WRITE,McaAndroidService.TOOLS)",ui)
+        self.assertIn("knowledge.chain(knowledge.goals.get(goalIndex),authFor(session))",ui)
+        self.assertIn("knowledge.view(McaConfiguration.TOPICS[topicIndex])",ui)
+        self.assertNotIn("SharedPreferences",model)
+        self.assertNotIn("McaGatewayClient",model)
+        self.assertNotIn("startCloud",model)
+    def test_configuration_checks_are_nonarming_and_no_secret_storage(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        ui=(root/"McaDashboardActivity.java").read_text()
+        obs=ui.split("private static final class Observation",1)[1].split("private LinearLayout body",1)[0]
+        for field in ('"api_key"','"client_secret"','"device_key"','"pair"','"token"'):
+            self.assertNotIn(field,obs)
+        check=ui.split("private void checkReadiness()",1)[1].split("private void updateKnowledge()",1)[0]
+        self.assertIn('String[] modes={"local","cloud_status","inspect","key_status"}',check)
+        self.assertIn("McaProofService.running||McaProofService.cloudActive||tunnelActive()",check)
+        self.assertNotIn("startCloud",check)
+        self.assertNotIn("cloud_start",check)
+        self.assertNotIn("key_rotate",check)
+        self.assertIn("authenticated ChatGPT tools/list must be checked in the client",ui)
+        self.assertIn("OBSERVATION_MS=90000L",ui)
+    def test_live_configuration_observes_exact_acknowledged_lease(self):
+        root=Path(__file__).resolve().parents[1]/"overlay/app/src/main/java/com/termux/app/mca"
+        svc=(root/"McaProofService.java").read_text()
+        ui=(root/"McaDashboardActivity.java").read_text()
+        self.assertLess(svc.index('if(!started.optBoolean("ok"))'),svc.index("confirmedTools=Collections.unmodifiableSet(granted)"))
+        self.assertLess(svc.index("confirmedTools=Collections.unmodifiableSet(granted)"),svc.index("activeCloud=this;directActive=directMode"))
+        self.assertIn("s==null||!running||!cloudActive||s.stopping||remaining<=0",svc)
+        self.assertIn("session.tools.contains(id)",ui)
+        self.assertIn("Starting / stopping · not confirmed",ui)
     def test_empty_allowlist(self):
         r=remote_mcp.Remote("https://proof.example","https://chatgpt.com/callback",allowed_tools=set())
         self.assertEqual(r.tools,[])
