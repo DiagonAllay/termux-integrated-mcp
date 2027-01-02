@@ -31,6 +31,7 @@ public final class McaDashboardActivity extends Activity {
     private String nativePackage="";
     private boolean nativeReadOnly=true;
     private boolean sessionNative=false;
+    private boolean sessionDirect=false;
     private String sessionAuth="";
     private TextView accessibilityState;
     private LinearLayout commandList;
@@ -95,7 +96,7 @@ public final class McaDashboardActivity extends Activity {
         if(live!=null){
             String tunnel="Stopped";
             try{JSONObject s=new JSONObject(McaService.state);tunnel=s.optString("status","stopped")+" · "+s.optInt("tools",0)+" listed tools";}catch(Exception ignored){}
-            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(McaProofService.cloudActive?"Active · "+Math.max(0,(McaProofService.cloudUntil-SystemClock.elapsedRealtime())/1000)+" sec · "+McaProofService.toolResults+" results":"Disarmed")+"\nTemporary tunnel: "+tunnel);
+            live.setText("Network: "+config.networkLabel(this)+"\nPhone proof: "+McaProofService.status+"\nAcknowledged: "+McaProofService.acknowledgements+"\nCloud tools: "+(McaProofService.cloudActive?"Active · "+Math.max(0,(McaProofService.cloudUntil-SystemClock.elapsedRealtime())/1000)+" sec · "+(McaProofService.directActive?"DIRECT commands":"manual commands")+" · "+McaProofService.toolResults+" results":"Disarmed")+"\nTemporary tunnel: "+tunnel);
         }
     }
     private void confirmCloudArm(String auth,boolean nativeMode){
@@ -104,14 +105,23 @@ public final class McaDashboardActivity extends Activity {
         }
         String tools=config.allowedTools();
         if(!nativeMode&&(tools.isEmpty()||"mobile_ping".equals(tools))){toast("Enable at least one extended tool first");return;}
+        final boolean direct=sessionDirect;
+        if(direct&&(config.bool("readonly")||!Arrays.asList(tools.split(",")).containsAll(Arrays.asList("termux_request_command","termux_command_result")))){
+            toast("Enable both command tools and disable global read-only first");return;
+        }
         final String chosenScope=nativeMode?nativePackage:"";
         final boolean chosenReadOnly=nativeReadOnly||config.bool("readonly");
         if(nativeMode&&(!McaAndroidService.connected()||!McaAndroidService.validScope(this,chosenScope))){toast("Enable Android accessibility and choose an app scope first");return;}
         String nativeSummary=nativeMode?"\n\nNative scope: "+McaAndroidService.scopeLabel(chosenScope)+"\nRead-only: "+chosenReadOnly+"\nAll screen reads, screenshots and UI actions need your approval on the phone. Secure screens are unavailable.":"";
-        new AlertDialog.Builder(this).setTitle("Arm cloud tools for "+config.number("arm")+" minutes?")
-            .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. Commands require separate local keyboard approval and run with Termux permissions.\n\n"+tools.replace(",",", ")+nativeSummary)
-            .setPositiveButton("Arm locally",(d,w)->{if(nativeMode)McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly);else McaProofService.startCloud(this,auth);updateLive();})
-            .setNegativeButton("Cancel",null).show();
+        String commandSummary=direct?
+            "DIRECT COMMANDS: Trusted clients may execute arbitrary commands without asking again during this session. Commands run with the full Termux app account permissions, including private files and credentials. They are NOT sandboxed. Commands can change or delete data, make network requests and launch other processes. Stop/expiry stops managed commands, not effects already performed or processes that escape supervision. Android still enforces its own permissions.":
+            "Manual-mode commands require separate local keyboard approval and run with Termux permissions.";
+        new AlertDialog.Builder(this).setTitle((direct?"Arm DIRECT commands for ":"Arm cloud tools for ")+config.number("arm")+" minutes?")
+            .setMessage("Authentication: "+auth+". Only trusted connected clients using this mode can request these tools while armed. File data and results pass through Cloudflare. "+commandSummary+"\n\n"+tools.replace(",",", ")+nativeSummary)
+            .setPositiveButton(direct?"Arm direct commands":"Arm locally",(d,w)->{
+                McaProofService.startCloud(this,auth,chosenScope,chosenReadOnly,direct);
+                sessionDirect=false;updateLive();
+            }).setNegativeButton("Cancel",null).show();
     }
     private String parentPage(String target){
         if(Arrays.asList("apikey","oauth","gateway").contains(target))return "connect";
@@ -122,7 +132,7 @@ public final class McaDashboardActivity extends Activity {
         McaProofService target=McaProofService.extensionTarget();
         if(target==null){toast("Arm an active cloud session first");return;}
         new AlertDialog.Builder(this).setTitle("Extend active session?")
-            .setMessage("Refresh the current local authorization to five minutes from now. Authentication, app scope, tool permissions and per-command approval are unchanged. You can repeat this locally; no automatic renewal.")
+            .setMessage("Refresh the current local authorization to five minutes from now. Authentication, app scope, tool permissions and command mode are unchanged. If direct mode is active, commands remain pre-authorized. You can repeat this locally; no automatic renewal.")
             .setPositiveButton("Extend locally",(d,w)->{if(McaProofService.requestExtension(target))toast("Extension requested; check live status");else toast("Session ended or extension already requested");})
             .setNegativeButton("Cancel",null).show();
     }
@@ -130,7 +140,7 @@ public final class McaDashboardActivity extends Activity {
         McaAndroidService.disarm();McaProofService.stop(this);
         if(tunnelActive())try{startService(new Intent(this,McaService.class).setAction("stop"));}catch(Exception ignored){toast("Check temporary tunnel stop status");}
         // Reduce accidental reuse; repeated arming still requires an explicit local confirmation.
-        sessionAuth="";sessionNative=false;nativePackage="";nativeReadOnly=true;
+        sessionAuth="";sessionNative=false;sessionDirect=false;nativePackage="";nativeReadOnly=true;
         show(page);
     }
     private void chooseNativeApp(){
@@ -150,7 +160,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ "+("connect".equals(parentPage(target))?"Connection":"settings".equals(parentPage(target))?"Settings":"Dashboard"),()->show(parentPage(target)));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9.5");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9.6");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 row("Start an authorized session","Select API key or OAuth, access scope and duration","session");
                 button("Extend active session",this::confirmExtend);
@@ -241,6 +251,12 @@ public final class McaDashboardActivity extends Activity {
                 int selectedCount=config.allowedTools().isEmpty()?0:config.allowedTools().split(",").length;
                 field("Mobile + Termux tools",selectedCount+" / 21 selected"+(config.bool("readonly")?" · read-only":""));
                 button("Tools & permissions",()->show("tools"));
+                boolean canDirect=canConfigure&&!config.bool("readonly")&&Arrays.asList(config.allowedTools().split(",")).containsAll(Arrays.asList("termux_request_command","termux_command_result"));
+                if(!canDirect)sessionDirect=false;
+                Switch directSwitch=new Switch(this);directSwitch.setTextColor(FG);directSwitch.setText("Full direct command execution");
+                directSwitch.setChecked(sessionDirect);directSwitch.setEnabled(canDirect);body.addView(directSwitch);
+                directSwitch.setOnCheckedChangeListener((v,b)->{if(canDirect)sessionDirect=b;});
+                note("Off: review every command locally. On: authorize commands directly for this session only. Requires both command tools and global read-only off. Full Termux permissions; not a sandbox.");
                 Switch include=new Switch(this);include.setTextColor(FG);include.setText("Include Android interaction");
                 include.setChecked(sessionNative);include.setEnabled(canConfigure);body.addView(include);
                 include.setOnCheckedChangeListener((v,b)->{if(canConfigure){sessionNative=b;show("session");}});
@@ -279,7 +295,7 @@ public final class McaDashboardActivity extends Activity {
                 break;
             case "commands":
                 title("Local command approval");
-                note("Cloud API-key and OAuth requests share this local queue, separate from the temporary tunnel. Review exact argv in Termux. Commands run with ordinary Termux permissions, not in a sandbox.");
+                note("Cloud API-key and OAuth requests share this local queue, separate from the temporary tunnel. Manual requests require terminal review; direct requests run only in a locally pre-authorized direct session. Commands are not sandboxed.");
                 commandStatus=text("Reading local queue…",16,ACCENT);
                 button("Refresh pending commands",this::refreshCommands);
                 button("Extend active session",this::confirmExtend);
@@ -340,7 +356,7 @@ public final class McaDashboardActivity extends Activity {
                 if(!editable)button("Refresh edit availability",()->show("tools"));
                 numbers("Local arm duration","arm","min",editable);
                 opt("Restrict armed sessions to read-only tools","readonly",editable);
-                note("Local arming is required where existing tools require it. Exact command requests still need separate interactive approval in Termux. The dashboard cannot disable these safeguards.");
+                note("Local arming is required where existing tools require it. Manual command requests require separate interactive approval in Termux. Direct commands require an explicit local session authorization.");
                 button("Return to authorized session",()->show("session"));
                 if(config.bool("advanced")){
                     String lastGroup="";
@@ -380,7 +396,7 @@ public final class McaDashboardActivity extends Activity {
                     }
                 }else if(managed!=null)note("Not verified: "+McaLogs.safe(managed.optString("error")));
                 button("Enable / upgrade dashboard gateway endpoint",()->startActivity(new Intent(this,McaPairingActivity.class)));
-                note("TLS, exact callback, PKCE, single-use pairing, device-key authentication and manual local command approval cannot be disabled.");
+                note("TLS, exact callback, PKCE, single-use pairing and device-key authentication remain required. Manual approval is the default; direct command mode requires a separate explicit local arm.");
                 break;
             case "diag":
                 title("Diagnostics");live=text("",16,ACCENT);updateLive();
@@ -456,7 +472,7 @@ public final class McaDashboardActivity extends Activity {
             return;
         }
         int remaining=result.optInt("lease_seconds",0);
-        commandStatus.setText((remaining>0?"Cloud lease: "+remaining+" sec remaining":"Cloud lease: disarmed or expired")+" · "+pending.length()+" pending");
+        commandStatus.setText((remaining>0?"Cloud lease: "+remaining+" sec remaining":"Cloud lease: disarmed or expired")+" · "+("direct".equals(result.optString("command_mode"))?"DIRECT commands":"manual commands")+" · "+pending.length()+" pending");
         if(pending.length()==0)text(commandList,remaining>0?"No pending cloud commands. New requests appear here automatically.":"No reviewable cloud requests. Arm a new session and request the command again.",14,MUTED);
         for(int i=0;i<pending.length();i++){
             JSONObject item=pending.optJSONObject(i);if(item==null)continue;
@@ -470,7 +486,7 @@ public final class McaDashboardActivity extends Activity {
         for(int i=0;i<recent.length();i++){
             JSONObject item=recent.optJSONObject(i);if(item==null)continue;
             String id=item.optString("id"),state=item.optString("state");
-            if(id.matches("[0-9a-f]{32}")&&Arrays.asList("expired","rejected","finished","running").contains(state))
+            if(id.matches("[0-9a-f]{32}")&&Arrays.asList("expired","rejected","finished","running","direct_queued","interrupted").contains(state))
                 text(commandList,state+" · "+id,13,MUTED);
         }
     }
