@@ -8,7 +8,7 @@ import java.util.*;
  * credentials, network actions, or permission changes.
  */
 final class McaConfiguration {
-    static final String VERSION="V4.9.7";
+    static final String VERSION="V4.9.8";
     static final String[] TOPICS={"All settings","Connection","Authorization","Security","Android","Connectivity","Diagnostics","Maintenance"};
     enum State { READY, ACTION, UNKNOWN, INFO }
     static final class Fact {
@@ -35,12 +35,12 @@ final class McaConfiguration {
         add("profile","Private gateway profile","gateway","Private local profile","Worker identity and device authentication; never expose credentials.","Connection|Security|Maintenance","python");
         add("network","Network selection","network","Local preference + Android network","Select an eligible network for gateway requests.","Connection|Connectivity|Diagnostics");
         add("gateway","Gateway support","gateway","Authenticated gateway check","Verify the existing Worker and D1 support the extended relay.","Connection|Diagnostics|Maintenance","profile","network");
-        add("policy","Gateway access master switch","policy","Gateway D1 policy","Must allow phone proof and armed tools; changes invalidate an active lease.","Connection|Security|Authorization","gateway");
+        add("policy","Gateway access master switch","policy","Gateway D1 policy","Must allow phone proof and armed tools; changes invalidate an active lease.","Connection|Security|Authorization","profile","network");
         add("catalog","Tool catalog","connect","Gateway protocol + client discovery","30 names in the bundled production catalog; client discovery still needs verification.","Connection|Diagnostics","gateway","policy");
         add("account","Cloudflare account ID","gateway","Local preference","Owner account for authenticated upgrade or recovery, not daily execution.","Connection|Maintenance");
-        add("key","API key authentication","apikey","Gateway key status","Bearer credential on /mcp-key; alternative to OAuth.","Connection|Security","gateway");
+        add("key","API key authentication","apikey","Gateway key status","Bearer credential on /mcp-key; alternative to OAuth.","Connection|Security","profile","network");
         add("keyValidity","New API key validity","apikey","Gateway key policy","Select validity in the existing key generation control; independent of arm duration.","Connection|Security","key");
-        add("oauth","OAuth authentication","oauth","Gateway + connected client","Client ID, protected secret, pinned redirect and PKCE on /mcp; alternative to API key.","Connection|Security","gateway");
+        add("oauth","OAuth authentication","oauth","Gateway + connected client","Client ID, protected secret, pinned redirect and PKCE on /mcp; alternative to API key.","Connection|Security","profile","network");
         add("pair","Pairing code","oauth","Gateway pairing state","Single-use code for a new OAuth connection. Not required on every session.","Connection|Security","oauth");
         add("auto","Auto-renew unused expired pairing code","oauth","Local preference","Refresh only expired unused codes; not used or locked codes.","Connection|Connectivity","pair");
         add("pair_poll","Pairing status interval","oauth","Local preference","Controls how often pairing is checked while its screen is open.","Connection|Connectivity");
@@ -53,7 +53,7 @@ final class McaConfiguration {
         add("idle","Session availability","session","Live local state","Stop a proof listener or temporary tunnel before arming cloud tools.","Authorization|Connectivity");
         add("notifications","Foreground notifications","service","Android permission","Foreground service needs its notification and channel enabled.","Authorization|Connectivity");
         add("arm","Local arm duration","session","Local preference","Set the next lease duration; extension is a separate local confirmation.","Authorization|Security");
-        add("lease","Confirmed active local lease","session","Verified local session","Only an explicit locally armed, gateway-acknowledged lease authorizes extended calls.","Authorization|Security|Diagnostics","policy","auth","network","notifications","arm","idle");
+        add("lease","Confirmed active local lease","session","Verified local session","Only an explicit locally armed, gateway-acknowledged lease authorizes extended calls.","Authorization|Security|Diagnostics","gateway","policy","auth","network","notifications","arm","idle");
         add("extend","Extend active session","home","Owner local confirmation","Repeat locally without changing scope, authentication or mode; requires a current lease.","Authorization|Security","lease");
         add("disarm","Stop & disarm all sessions","home","Owner local action","Stops the proof, cloud tools and temporary tunnel; does not undo completed actions.","Authorization|Security");
         add("readonly","Global read-only","tools","Local preference","Restricts next session's write tools; does not modify an active lease.","Authorization|Security");
@@ -64,14 +64,15 @@ final class McaConfiguration {
         add("scope","Application scope","session","Local authorization scope","One eligible app or all supported user-installed apps; protected/system windows unavailable.","Android|Authorization|Security","accessibility");
         add("nativeReadOnly","Native read-only restriction","session","Local authorization scope","Read-only mode restricts native changes; each read or action still requires local approval.","Android|Authorization|Security","scope","readonly");
         add("screenshot","Safe window screenshot support","session","Android version","Safe app-window screenshots require Android 14 or newer.","Android|Diagnostics","scope");
+        add("snapshot","Fresh one-use Android snapshot","session","Native runtime","Read the current eligible app using android_read_screen; one action within 60 seconds, unchanged app and screen required.","Android|Authorization","android_read_screen");
         add("approval","Per-action Android approval","session","Owner action","Approve each native screen read, screenshot or interaction on the phone.","Android|Authorization|Security","scope");
-        add("proof","Phone proof listener","service","Live local service","A harmless ping listener is not a cloud tool lease.","Connectivity|Diagnostics","gateway","policy","network","notifications");
+        add("proof","Phone proof listener","service","Live local service","A harmless ping listener is not a cloud tool lease.","Connectivity|Diagnostics","profile","policy","network","notifications");
         add("proof_poll","Phone proof / cloud polling","service","Local preference","Controls existing request retrieval cadence.","Connectivity");
         add("reconnect","Automatic proof retry","network","Local preference","Retry harmless proof connectivity, never automatically re-arm cloud tools.","Connectivity");
         add("retry","Retry interval","network","Local preference","Time between proof connectivity retries.","Connectivity","reconnect");
         add("timeout","HTTPS request timeout","network","Local preference","Bounds each existing HTTPS helper request.","Connectivity");
         add("boot","Start proof after boot","service","Local preference","Only the harmless proof listener; off by default.","Connectivity|Security","notifications");
-        add("background_renew","Background pairing renewal","service","Local preference","Requires active proof listener and auto-renew enabled; off by default.","Connectivity|Security","auto","proof");
+        add("background_renew","Background pairing renewal","service","Local preference","Optional; runs only in harmless proof-only listener mode with auto-renew enabled, not in an armed cloud session.","Connectivity|Security","auto","proof");
         add("commands","Local command approval and results","commands","Private local queue","Pending manual requests require terminal approval; direct receipts and results are separate.","Authorization|Diagnostics","termux_request_command","termux_command_result");
         add("tunnel","Temporary tunnel","service","Independent service","Alternative transport with its own pairing and local arm; manual command approval only.","Connection|Connectivity");
         add("upgrade","Upgrade existing gateway","gateway","Owner maintenance","Verify support before upgrading the same Worker and D1; no new resources.","Maintenance|Connection","account");
@@ -88,9 +89,13 @@ final class McaConfiguration {
                 "Existing "+group(name)+" capability; selected for the next session or observed in the active lease.",
                 "Authorization|"+(writes.contains(name)?"Security":"Diagnostics"),"lease","tools");
         }
-        for(String name:androidTools)add(name,name,"session","Existing Android authorization","Native tool; Android's local approval and window restrictions remain.",
-            "Android|Authorization","scope",name.equals("android_device_status")?"native":"approval",
-            name.equals("android_screenshot")?"screenshot":isNativeWrite(name)?"nativeReadOnly":"accessibility");
+        for(String name:androidTools){
+            String[] required=isNativeWrite(name)?new String[]{"scope","snapshot","nativeReadOnly","approval"}:
+                name.equals("android_device_status")?new String[]{"scope","native"}:
+                name.equals("android_screenshot")?new String[]{"scope","screenshot","approval"}:new String[]{"scope","approval"};
+            add(name,name,"session","Existing Android authorization","Native tool; Android's local approval and window restrictions remain.",
+                "Android|Authorization",required);
+        }
         goals=Collections.unmodifiableList(Arrays.asList(
             new Goal("Connect using API key","key","policy","catalog"),
             new Goal("Connect using OAuth","oauth","policy","catalog"),
@@ -104,7 +109,7 @@ final class McaConfiguration {
             new Goal("Read and verify files","client","termux_list_files","termux_read_text","termux_hash_file"),
             new Goal("Create files and folders","client","termux_create_text","termux_make_directory"),
             new Goal("Maintain connectivity","network","proof","proof_poll","reconnect","retry","timeout"),
-            new Goal("Diagnose or recover gateway","profile","gateway","policy","events","recover","upgrade")));
+            new Goal("Diagnose or recover gateway","profile","gateway","policy","events")));
         // Validate all references, including all possible authentication branches.
         for(Unit u:units.values())for(String ref:u.requires)require(ref);
         for(Goal g:goals)chain(g,"");
@@ -124,6 +129,32 @@ final class McaConfiguration {
         for(String root:goal.roots)visit(root,auth,result,visiting);
         return Collections.unmodifiableList(new ArrayList<>(result.values()));
     }
+    // Only hard dependencies contribute to a goal chain. Authentication is ONE OF,
+    // and evidence-triggered maintenance is presented separately (never executed).
+    static List<String> requiredChecks(Collection<String> ids){
+        Set<String> checks=new LinkedHashSet<>();
+        if(ids.contains("profile"))checks.add("local");
+        if(ids.contains("gateway")||ids.contains("catalog"))checks.add("cloud_status");
+        if(ids.contains("policy")||ids.contains("events"))checks.add("policy_status");
+        if(ids.contains("key"))checks.add("key_status");
+        if(ids.contains("oauth")||ids.contains("pair"))checks.add("inspect");
+        return Collections.unmodifiableList(new ArrayList<>(checks));
+    }
+    static String maintenanceFor(String profileError,String gatewayError){
+        if("PRIVATE_CONFIG_UNAVAILABLE".equals(profileError))return "recover";
+        if("CLOUD_TOOLS_UPGRADE_REQUIRED".equals(gatewayError))return "upgrade";
+        return "";
+    }
+    static List<String> neededRoutes(List<Unit> units,Map<String,Fact> facts){
+        LinkedHashSet<String> routes=new LinkedHashSet<>();
+        // Required local actions first; unknown evidence is a separate category,
+        // not proof of a fault. External observations cannot be fixed by arming.
+        for(State state:new State[]{State.ACTION,State.UNKNOWN})for(Unit u:units){
+            Fact f=facts.get(u.id);
+            if(f!=null&&f.state==state&& !"client".equals(u.id)&& !"catalog".equals(u.id)&& !"mobile_ping".equals(u.id)&& !"snapshot".equals(u.id))routes.add(u.route);
+        }
+        return Collections.unmodifiableList(new ArrayList<>(routes));
+    }
     private void visit(String id,String auth,Map<String,Unit> result,Set<String> visiting){
         if(result.containsKey(id))return;
         if(!visiting.add(id))throw new IllegalArgumentException("Configuration dependency cycle: "+id);
@@ -131,6 +162,16 @@ final class McaConfiguration {
         for(String ref:u.requires)visit(ref,auth,result,visiting);
         if("auth".equals(id)&&("key".equals(auth)||"oauth".equals(auth)))visit(auth,auth,result,visiting);
         visiting.remove(id);result.put(id,u);
+    }
+    static String optionalExecutable(String tool){
+        switch(tool){
+            case "mobile_battery_status":return "termux-battery-status";
+            case "termux_toast":return "termux-toast";
+            case "termux_notify":return "termux-notification";
+            case "termux_vibrate":return "termux-vibrate";
+            case "termux_packages":return "dpkg-query";
+            default:return "";
+        }
     }
     static boolean isNativeWrite(String name){return !Arrays.asList("android_read_screen","android_screenshot","android_device_status").contains(name);}
     static String group(String name){
@@ -149,7 +190,7 @@ final class McaConfiguration {
     // Only fresh observation and its explicit expiry may support a positive status.
     static boolean fresh(long now,long observed,long maxAge){return observed>=0&&now>=observed&&now-observed<=maxAge;}
     static Fact tool(boolean active,boolean granted,boolean configured){
-        if(active)return gate(granted,"In confirmed active lease","Not granted in this lease; stop and re-arm to change");
+        if(active)return gate(granted,"In confirmed active lease; execution unverified","Not granted in this lease; stop and re-arm to change");
         return configured?info("Selected for next session; not active"):action("Not selected for next session");
     }
     static State aggregate(Collection<Fact> facts){
