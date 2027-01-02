@@ -136,7 +136,7 @@ public final class McaDashboardActivity extends Activity {
         if(!"home".equals(target))button("‹ "+("connect".equals(parentPage(target))?"Connection":"settings".equals(parentPage(target))?"Settings":"Dashboard"),()->show(parentPage(target)));
         switch(target){
             case "home":
-                title("Termux MCA · V4.9.3");note("Screenshots allowed on normal pages; credential dialogs remain private.");
+                title("Termux MCA · V4.9.4");note("Screenshots allowed on normal pages; credential dialogs remain private.");
                 live=text("",16,ACCENT);updateLive();
                 row("Start an authorized session","Select API key or OAuth, access scope and duration","session");
                 Button stop=button("Stop & disarm all sessions",this::stopAll);
@@ -182,6 +182,10 @@ public final class McaDashboardActivity extends Activity {
                 EditText account=new EditText(this);account.setTextColor(FG);account.setHintTextColor(MUTED);account.setHint("32 hexadecimal characters");account.setSingleLine(true);account.setSaveEnabled(false);account.setText(config.account());body.addView(account);
                 button("Save account ID",()->{String s=account.getText().toString().trim();if(s.isEmpty()||s.matches("[0-9A-Fa-f]{32}")){config.p.edit().putString("account",s).apply();toast("Saved locally");}else toast("Invalid account ID");});
                 button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                if(profile==null||!profile.optBoolean("ok")){
+                    note("Lost local profile after reinstall? Recover using Cloudflare owner access. Existing API-key record and endpoint are retained. Old OAuth grants and remote sessions are revoked.");
+                    button("Recover existing gateway",this::recoverGateway);
+                }
                 if(config.bool("advanced")){note("Recovery: replace the local profile only with complete credentials for an existing owner-controlled proof gateway. The helper verifies identity and pairing hash before replacement.");
                     button("Import verified gateway credentials",this::importProfile);}
                 break;
@@ -381,6 +385,10 @@ public final class McaDashboardActivity extends Activity {
                 button("Restore local defaults",()->new AlertDialog.Builder(this).setTitle("Reset local dashboard settings?").setMessage("Stops are required first. Gateway credentials and server policy are retained. Background and boot switches are reset.")
                     .setPositiveButton("Reset",(d,w)->{if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services first");return;}config.p.edit().clear().putBoolean("migrated_v45",true).apply();show("backup");}).setNegativeButton("Cancel",null).show());
                 button("Verify / upgrade existing gateway",()->startActivity(new Intent(this,McaPairingActivity.class)));
+                if(profile==null||!profile.optBoolean("ok")){
+                    note("Lost local profile after reinstall? Recover using Cloudflare owner access. Existing API-key record and endpoint are retained. Old OAuth grants and remote sessions are revoked.");
+                    button("Recover existing gateway",this::recoverGateway);
+                }
                 if(config.bool("advanced"))button("Import verified gateway profile",this::importProfile);
                 note("Termux files, existing APK data and original private gateway configuration are not deleted.");
                 break;
@@ -393,7 +401,7 @@ public final class McaDashboardActivity extends Activity {
         Spinner s=selector(name,labels,pos);s.setTag(boxed);return s;
     }
     private String report(){
-        String out="MCA V4.9.3\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
+        String out="MCA V4.9.4\nNetwork: "+config.networkLabel(this)+"\nProof: "+McaProofService.status+"\nAcknowledgements: "+McaProofService.acknowledgements+"\n";
         if(managed!=null&&managed.optBoolean("ok"))out+="Gateway pairing: "+managed.optString("state")+"\nCounts: "+managed.optJSONObject("counts")+"\nEvents: "+managed.optJSONObject("events")+"\n";
         else if(managed!=null)out+="Gateway: "+McaLogs.safe(managed.optString("error"))+"\n";
         return out+McaLogs.read(this);
@@ -442,6 +450,39 @@ public final class McaDashboardActivity extends Activity {
             }catch(Exception ignored){}}).setNegativeButton("Cancel",null).create();
         if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
         d.setOnDismissListener(x->{token.setText("");account.setText("");privateDialog=null;});d.show();
+    }
+    private void recoverGateway(){
+        if(busy){toast("Another gateway operation is running");return;}
+        if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop all sessions before recovery");return;}
+        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(16),0,dp(16),0);
+        EditText base=new EditText(this),account=new EditText(this),token=new EditText(this);
+        EditText[] fields={base,account,token};
+        for(EditText e:fields){e.setSingleLine(true);e.setSaveEnabled(false);f.addView(e);}
+        base.setHint("Existing Worker HTTPS base (no /mcp-key)");
+        base.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        account.setHint("Cloudflare account ID");account.setText(config.account());
+        token.setHint("Cloudflare management token");token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        ScrollView sc=new ScrollView(this);sc.addView(f);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Recover existing gateway")
+            .setMessage("Only recover your own existing MCA Worker and D1 after losing the local profile. This temporarily makes the gateway unavailable, replaces device/OAuth secrets and the pairing code, revokes old OAuth grants and clears remote leases. The API-key record is unchanged. No new resources are created. Re-enter the same Worker and account to resume an interrupted recovery. The management token is not stored.")
+            .setView(sc).setPositiveButton("Recover / resume",(x,w)->{
+                try{
+                    String id=account.getText().toString().trim(),url=base.getText().toString().trim();
+                    if(url.endsWith("/"))url=url.substring(0,url.length()-1);
+                    if(url.endsWith("/mcp-key"))url=url.substring(0,url.length()-8);
+                    else if(url.endsWith("/mcp"))url=url.substring(0,url.length()-4);
+                    if(!id.matches("[0-9A-Fa-f]{32}")){toast("Invalid account ID");return;}
+                    if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop all sessions first");return;}
+                    JSONObject input=new JSONObject().put("account",id).put("base",url).put("token",token.getText().toString().trim()).put("confirm","RECOVER");
+                    for(EditText e:fields)e.setText("");
+                    config.p.edit().putString("account",id).apply();
+                    request("recover",input,r->{profile=r;managed=null;keyState=null;cloudState=null;show("gateway");
+                        if(r.optBoolean("ok"))toast(r.optBoolean("api_key_active")?"Recovered. Existing API key active; all sessions disarmed.":"Recovered. Generate an API key if needed.");
+                        else toast("Recovery not verified. Check status or resume using the same gateway.");});
+                }catch(Exception ignored){toast("Invalid recovery settings");}
+            }).setNegativeButton("Cancel",null).create();
+        if(d.getWindow()==null)return;d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);privateDialog=d;
+        d.setOnDismissListener(x->{for(EditText e:fields)e.setText("");if(privateDialog==d)privateDialog=null;});d.show();
     }
     private void importProfile(){
         if(tunnelActive()||McaProofService.running||McaProofService.cloudActive){toast("Stop both services before changing profile");return;}
